@@ -38,6 +38,95 @@ public:
     }
 };
 
+// Windows-style Maximise / Restore title-bar button (single square when
+// restored, overlapping double square when maximised). Listens to the
+// DocumentWindow's minimise button so it repositions synchronously the instant
+// DocumentWindow::resized() moves its native buttons — never lagging, jumping,
+// or falling off-screen across repeated maximise/restore toggles.
+class TitleBarMaximiseButton : public juce::Button,
+                               private juce::ComponentListener
+{
+public:
+    explicit TitleBarMaximiseButton (juce::Button* anchorButton)
+        : juce::Button ("Maximise"), anchor (anchorButton)
+    {
+        setMouseCursor (juce::MouseCursor::PointingHandCursor);
+        if (anchor != nullptr)
+            anchor->addComponentListener (this);
+    }
+
+    ~TitleBarMaximiseButton() override
+    {
+        if (anchor != nullptr)
+            anchor->removeComponentListener (this);
+    }
+
+    void syncToAnchor()
+    {
+        if (anchor == nullptr)
+            return;
+
+        const auto b = anchor->getBounds();
+        if (b.getWidth() > 0 && b.getHeight() > 0)
+            setBounds (b.translated (-b.getWidth() - 2, 0));
+    }
+
+    void paintButton (juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
+    {
+        const auto bounds = getLocalBounds().toFloat();
+
+        if (shouldDrawButtonAsDown)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.18f));
+            g.fillRoundedRectangle (bounds.reduced (2.0f), 3.0f);
+        }
+        else if (shouldDrawButtonAsHighlighted)
+        {
+            g.setColour (juce::Colours::white.withAlpha (0.10f));
+            g.fillRoundedRectangle (bounds.reduced (2.0f), 3.0f);
+        }
+
+        const auto iconColour = shouldDrawButtonAsHighlighted
+            ? juce::Colour (0xffffffff)
+            : juce::Colour (0xffc8c6be);
+        g.setColour (iconColour);
+
+        const auto centre = bounds.getCentre();
+        if (! getToggleState())
+        {
+            // Single rectangle (Maximise)
+            const auto rect = juce::Rectangle<float> (9.0f, 9.0f).withCentre (centre);
+            g.drawRect (rect, 1.4f);
+        }
+        else
+        {
+            // Overlapping double rectangle (Restore)
+            const auto front = juce::Rectangle<float> (7.5f, 7.5f)
+                                   .withCentre (centre.translated (-1.2f, 1.2f));
+            const auto back  = front.translated (2.6f, -2.6f);
+
+            // Draw only the peeking top + right edges of the back square
+            juce::Path backPath;
+            backPath.startNewSubPath (back.getX(), front.getY());
+            backPath.lineTo (back.getX(), back.getY());
+            backPath.lineTo (back.getRight(), back.getY());
+            backPath.lineTo (back.getRight(), back.getBottom());
+            backPath.lineTo (front.getRight(), back.getBottom());
+            g.strokePath (backPath, juce::PathStrokeType (1.3f));
+
+            g.drawRect (front, 1.35f);
+        }
+    }
+
+private:
+    void componentMovedOrResized (juce::Component&, bool, bool) override
+    {
+        syncToAnchor();
+    }
+
+    juce::Component::SafePointer<juce::Button> anchor;
+};
+
 juce::String getMimeTypeForExtension(const juce::String& extension)
 {
     if (extension == ".html") return "text/html";
@@ -1650,18 +1739,18 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
     // the DocumentWindow title bar.
     if (titleBarMaximiseButton == nullptr)
     {
-        titleBarMaximiseButton.reset (
-            window->getLookAndFeel().createDocumentWindowButton (juce::DocumentWindow::maximiseButton));
-        if (titleBarMaximiseButton != nullptr)
+        auto* anchor = window->getMinimiseButton() != nullptr
+            ? window->getMinimiseButton()
+            : window->getCloseButton();
+        titleBarMaximiseButton = std::make_unique<TitleBarMaximiseButton> (anchor);
+        titleBarMaximiseButton->setTooltip ("Maximise");
+        titleBarMaximiseButton->setToggleState (maximised, juce::dontSendNotification);
+        titleBarMaximiseButton->onClick = [safe = juce::Component::SafePointer<BluePrinterWebViewEditor> (this)]
         {
-            titleBarMaximiseButton->setTooltip ("Maximise");
-            titleBarMaximiseButton->onClick = [safe = juce::Component::SafePointer<BluePrinterWebViewEditor> (this)]
-            {
-                if (safe != nullptr)
-                    safe->setWindowMaximised (! safe->maximised);
-            };
-            window->addAndMakeVisible (titleBarMaximiseButton.get());
-        }
+            if (safe != nullptr)
+                safe->setWindowMaximised (! safe->maximised);
+        };
+        window->addAndMakeVisible (titleBarMaximiseButton.get());
     }
     relaxEditorSizeLimits();
     if (auto* wc = window->getConstrainer())
@@ -1702,16 +1791,8 @@ void BluePrinterWebViewEditor::layoutTitleBarMaximiseButton()
     if (tbHeight <= 0)
         return;
 
-    if (auto* minBtn = window->getMinimiseButton())
-    {
-        const auto b = minBtn->getBounds();
-        titleBarMaximiseButton->setBounds (b.translated (-b.getWidth() - 2, 0));
-    }
-    else if (auto* closeBtn = window->getCloseButton())
-    {
-        const auto b = closeBtn->getBounds();
-        titleBarMaximiseButton->setBounds (b.translated (-b.getWidth() - 2, 0));
-    }
+    if (auto* btn = dynamic_cast<TitleBarMaximiseButton*> (titleBarMaximiseButton.get()))
+        btn->syncToAnchor();
 }
 
 void BluePrinterWebViewEditor::resized()
@@ -3196,6 +3277,11 @@ void BluePrinterWebViewEditor::setWindowMaximised (bool shouldBeMaximised)
         // Anything armed by the resize must not reach the properties file.
         editorSizePersistPending = false;
         maximised = true;
+        if (titleBarMaximiseButton != nullptr)
+        {
+            titleBarMaximiseButton->setToggleState (true, juce::dontSendNotification);
+            titleBarMaximiseButton->setTooltip ("Restore");
+        }
     }
     else
     {
@@ -3235,6 +3321,11 @@ void BluePrinterWebViewEditor::setWindowMaximised (bool shouldBeMaximised)
 
         editorSizePersistPending = false;
         maximised = false;
+        if (titleBarMaximiseButton != nullptr)
+        {
+            titleBarMaximiseButton->setToggleState (false, juce::dontSendNotification);
+            titleBarMaximiseButton->setTooltip ("Maximise");
+        }
     }
 }
 
