@@ -378,7 +378,12 @@ export function SnippetCard({
             onPointerUp={handleWavePointerUp}
             onPointerCancel={handleWavePointerUp}
             onKeyDown={handleWaveKeyDown}
-            style={currentColor ? { background: currentColor.soft } : undefined}
+            data-has-color={currentColor ? "true" : undefined}
+            style={
+              currentColor
+                ? { "--snippet-tint": currentColor.soft, "--snippet-accent": currentColor.main }
+                : undefined
+            }
           >
             <Waveform peaks={snippet.peaks ?? []} width={520} height={56} />
             {isPlaying ? (
