@@ -1359,15 +1359,18 @@ BluePrinterWebViewEditor::BluePrinterWebViewEditor(BluePrinterAudioProcessor& p)
 
     startTimerHz (audioProcessor.transportTimerHz);
 
-    // Standalone gets a native resizable OS window (with the native Windows
-    // Maximize button) from initial window creation so StandaloneFilterWindow
-    // never needs to recreate its HWND later (recreating the HWND would orphan
-    // the WinWebView2 controller). In DAW hosts, keep the corner grip.
+    // Keep setResizable(false, false) here: JUCE's StandaloneFilterWindow
+    // calls `setResizable(editor->isResizable(), false)` AFTER `updateContent()`
+    // has already attached WebView2 to the HWND. Switching from false -> true
+    // there calls recreateDesktopWindow(), destroying the HWND and leaving a
+    // blank white WebView2 surface. Resizing uses the HTML corner grip
+    // (ResizeHandle.jsx) and maximising uses the title-bar Maximise button
+    // (DocumentWindow::allButtons -> setFullScreen(), which never recreates
+    // the HWND).
     setResizeLimits (minDesignWidth, minDesignHeight, maxDesignWidth, maxDesignHeight);
-    const bool isStandalone = juce::JUCEApplicationBase::isStandaloneApp();
     if (auto* constrainer = getConstrainer())
-        constrainer->setFixedAspectRatio (isStandalone ? 0.0 : designAspect);
-    setResizable (isStandalone, false);
+        constrainer->setFixedAspectRatio (designAspect);
+    setResizable (false, false);
 
     auto savedWidth = audioProcessor.getSavedEditorWidth();
     if (savedWidth <= 0)
