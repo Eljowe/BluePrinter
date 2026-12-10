@@ -6416,7 +6416,21 @@ juce::AudioProcessorEditor* BluePrinterAudioProcessor::createEditor()
     auto webViewOptions = juce::WebBrowserComponent::Options{};
 
    #if JUCE_WINDOWS
-    webViewOptions = webViewOptions.withBackend (juce::WebBrowserComponent::Options::Backend::webview2);
+    // Always pass a writable userDataFolder to areOptionsSupported(): when
+    // installed under C:\Program Files\BluePrinter\, an empty userDataFolder
+    // causes WebView2 to try creating BluePrinter.exe.WebView2 beside the exe,
+    // which fails with E_ACCESSDENIED and falsely triggers the fallback editor.
+    auto userDataFolder = juce::File::getSpecialLocation (juce::File::windowsLocalAppData)
+                              .getChildFile ("Retrokielto")
+                              .getChildFile ("BluePrinter")
+                              .getChildFile ("WebView2Cache");
+    userDataFolder.createDirectory();
+    webViewOptions = webViewOptions
+        .withBackend (juce::WebBrowserComponent::Options::Backend::webview2)
+        .withWinWebView2Options (juce::WebBrowserComponent::Options::WinWebView2{}
+                                     .withUserDataFolder (userDataFolder)
+                                     .withAdditionalBrowserArguments (
+                                         juce::String::fromUTF8 ("--allow-no-sandbox-job --disable-gpu")));
    #endif
     // macOS (WKWebView) and Linux (WebKitGTK) use JUCE's default backend; if
     // that is unavailable, fall back to the native editor.

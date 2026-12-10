@@ -69,7 +69,7 @@ Name: "{autodesktop}\BluePrinter"; Filename: "{app}\{#MyAppExeName}"; Tasks: des
 ; Only run these when PrepareToInstall had to download them (Check both).
 Filename: "{tmp}\vc_redist.x64.exe"; Parameters: "/install /quiet /norestart"; StatusMsg: "Installing Microsoft VC++ Redistributable..."; Flags: skipifdoesntexist; Check: not IsVCRuntimeInstalled
 Filename: "{tmp}\WebView2Setup.exe"; Parameters: "/silent /install"; StatusMsg: "Installing WebView2 Runtime..."; Flags: skipifdoesntexist; Check: not IsWebView2Installed
-Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent runasoriginaluser
 
 [Code]
 // Microsoft VC++ redistributable / WebView2 Runtime downloads.

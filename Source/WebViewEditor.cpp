@@ -1312,12 +1312,21 @@ BluePrinterWebViewEditor::BluePrinterWebViewEditor(BluePrinterAudioProcessor& p)
                           juce::dontSendNotification);
     addAndMakeVisible(fallbackLabel);
 
-    // Support probe: a cheap options object (backend only). The full
-    // makeWebViewOptions() builds the initial snapshots, so it must not run
-    // a second time just to answer areOptionsSupported().
+    // Support probe: a cheap options object (backend + writable userDataFolder
+    // on Windows so probing from a read-only C:\Program Files install succeeds).
     juce::WebBrowserComponent::Options probeOptions;
    #if JUCE_WINDOWS
-    probeOptions = probeOptions.withBackend (juce::WebBrowserComponent::Options::Backend::webview2);
+    auto probeUserDataFolder = juce::File::getSpecialLocation (juce::File::windowsLocalAppData)
+                                   .getChildFile ("Retrokielto")
+                                   .getChildFile ("BluePrinter")
+                                   .getChildFile ("WebView2Cache");
+    probeUserDataFolder.createDirectory();
+    probeOptions = probeOptions
+        .withBackend (juce::WebBrowserComponent::Options::Backend::webview2)
+        .withWinWebView2Options (juce::WebBrowserComponent::Options::WinWebView2{}
+                                     .withUserDataFolder (probeUserDataFolder)
+                                     .withAdditionalBrowserArguments (
+                                         juce::String::fromUTF8 ("--allow-no-sandbox-job --disable-gpu")));
    #endif
     if (! juce::WebBrowserComponent::areOptionsSupported (probeOptions))
     {
