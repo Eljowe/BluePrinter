@@ -19,6 +19,22 @@ $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $PSScriptRoot
 
+$envFile = Join-Path $root ".env"
+if ([string]::IsNullOrWhiteSpace($Token) -and (Test-Path -LiteralPath $envFile)) {
+    foreach ($line in (Get-Content -LiteralPath $envFile)) {
+        $trimmed = $line.Trim()
+        if (-not $trimmed -or $trimmed.StartsWith("#")) { continue }
+        if ($trimmed -match "^(?:export\s+)?GH_TOKEN\s*=\s*(.+)$") {
+            $Token = $Matches[1].Trim().Trim('"').Trim("'")
+            break
+        }
+        if ($trimmed -match "^(gh[pousr]_|github_pat_)") {
+            $Token = $trimmed.Trim('"').Trim("'")
+            break
+        }
+    }
+}
+
 $tokenFile = Join-Path $HOME ".blueprinter-gh-token"
 if ([string]::IsNullOrWhiteSpace($Token) -and (Test-Path -LiteralPath $tokenFile)) {
     $Token = (Get-Content -LiteralPath $tokenFile -Raw).Trim()

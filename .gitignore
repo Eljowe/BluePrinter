@@ -12,3 +12,7 @@ WebUI/dist/
 # Editor/tool scratch backups (e.g. opencode.json.openchamber.backup).
 *.backup
 *.bak
+
+# Local secrets / environment variables (never commit).
+.env
+.env.*
