@@ -398,6 +398,7 @@ private:
     void drawStartupSplash (juce::Graphics&);
     void enterSplashWindowMode();
     void exitSplashWindowMode();
+    void layoutTitleBarMaximiseButton();
     bool webViewRequested = false;
     bool webViewRevealed  = false;
     int64_t webViewRevealDeadline = 0;
@@ -405,16 +406,18 @@ private:
 
     // Standalone borderless startup splash popup: while booting / restoring
     // plugins in standalone mode, collapse the JUCE DocumentWindow title bar
-    // (never calling setUsingNativeTitleBar or setResizable, which recreate
-    // the Win32 HWND and orphan WebView2) and shrink to the 500x264 boot
-    // plate, then restore the title bar (with allButtons including Maximise)
-    // and saved workstation size once ready.
+    // via setTitleBarHeight(0) (never calling setUsingNativeTitleBar,
+    // setResizable, or setTitleBarButtonsRequired — all three trigger
+    // recreateDesktopWindow() and destroy the Win32 HWND, orphaning WebView2).
     bool splashWindowArmed = false;
     bool splashWindowMode  = false;
     int savedTitleBarHeight = 26;
     int splashRestoreWidth  = designWidth;
     int splashRestoreHeight = designHeight;
     int64_t splashWindowMinExitMs = 0;
+    // Title-bar Maximise button added directly to the Standalone DocumentWindow
+    // without calling setTitleBarButtonsRequired() (which recreates the HWND).
+    std::unique_ptr<juce::Button> titleBarMaximiseButton;
 
     // Per-slot native VST3 editor windows, keyed by chain id and then
     // by slot index. The unique_ptr owns the DialogWindow, which in

@@ -1427,6 +1427,7 @@ BluePrinterWebViewEditor::~BluePrinterWebViewEditor()
         chain->onSlotRemoved = nullptr;
 
     closeAllVst3Editors();
+    titleBarMaximiseButton.reset();
 }
 
 void BluePrinterWebViewEditor::paint(juce::Graphics& g)
@@ -1642,7 +1643,26 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
 
     applyingWindowLayout = true;
     window->setTitleBarHeight (savedTitleBarHeight > 0 ? savedTitleBarHeight : 26);
-    window->setTitleBarButtonsRequired (juce::DocumentWindow::allButtons, false);
+    // NEVER call window->setTitleBarButtonsRequired() here: it calls
+    // lookAndFeelChanged() -> ResizableWindow::lookAndFeelChanged() ->
+    // setResizable() -> recreateDesktopWindow(), which destroys the Win32 HWND
+    // and kills WebView2! Instead, mount a JUCE maximise button directly onto
+    // the DocumentWindow title bar.
+    if (titleBarMaximiseButton == nullptr)
+    {
+        titleBarMaximiseButton.reset (
+            window->getLookAndFeel().createDocumentWindowButton (juce::DocumentWindow::maximiseButton));
+        if (titleBarMaximiseButton != nullptr)
+        {
+            titleBarMaximiseButton->setTooltip ("Maximise");
+            titleBarMaximiseButton->onClick = [safe = juce::Component::SafePointer<BluePrinterWebViewEditor> (this)]
+            {
+                if (safe != nullptr)
+                    safe->setWindowMaximised (! safe->maximised);
+            };
+            window->addAndMakeVisible (titleBarMaximiseButton.get());
+        }
+    }
     relaxEditorSizeLimits();
     if (auto* wc = window->getConstrainer())
     {
@@ -1663,14 +1683,42 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
         window->setTopLeftPosition (x, y);
     }
     webView.setBounds (getLocalBounds());
+    layoutTitleBarMaximiseButton();
     applyingWindowLayout = false;
     editorSizePersistPending = false;
+}
+
+void BluePrinterWebViewEditor::layoutTitleBarMaximiseButton()
+{
+    if (titleBarMaximiseButton == nullptr)
+        return;
+
+    auto* window = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent());
+    if (window == nullptr)
+        return;
+
+    const int tbHeight = window->getTitleBarHeight();
+    titleBarMaximiseButton->setVisible (tbHeight > 0);
+    if (tbHeight <= 0)
+        return;
+
+    if (auto* minBtn = window->getMinimiseButton())
+    {
+        const auto b = minBtn->getBounds();
+        titleBarMaximiseButton->setBounds (b.translated (-b.getWidth() - 2, 0));
+    }
+    else if (auto* closeBtn = window->getCloseButton())
+    {
+        const auto b = closeBtn->getBounds();
+        titleBarMaximiseButton->setBounds (b.translated (-b.getWidth() - 2, 0));
+    }
 }
 
 void BluePrinterWebViewEditor::resized()
 {
     webView.setBounds(getLocalBounds());
     fallbackLabel.setBounds(getLocalBounds().reduced(20));
+    layoutTitleBarMaximiseButton();
 
     // Arm the debounced persist of the (aspect-locked) window size. While
     // maximised (or applying the maximise/restore layout) the bounds are
