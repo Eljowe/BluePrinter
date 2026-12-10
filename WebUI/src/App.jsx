@@ -1,10 +1,9 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Transport } from "./components/Transport";
 import { HeaderControls } from "./components/HeaderControls";
 import { SyncControls } from "./components/SyncControls";
 import { PracticeTools } from "./components/PracticeTools";
-import { QuickBar } from "./components/QuickBar";
 import { useUiScale } from "./components/UiScale";
 import { TakeReview } from "./components/TakeReview";
 import { LibraryFolderRow } from "./components/LibraryFolderRow";
@@ -20,7 +19,7 @@ import { BACKEND_EVENTS, FRONTEND_EVENTS, emit, getInitialData, subscribe } from
 import { SCALE_IDS, reconcileActiveTool } from "./utils";
 import { barSamples, normaliseSong, totalBars } from "./songModel";
 import iconUrl from "./icon.svg";
-import { IconArrowDown } from "./components/icons";
+import { IconArrowDown, IconMoon, IconSun } from "./components/icons";
 
 const PARAM_IDS = {
   input: "Gain",
@@ -47,8 +46,23 @@ const RECORDING_MODE_KEY = "bp:recordingMode";
 const RECORDING_MODES = ["take", "loop", "song"];
 
 function readInitialRecordingMode() {
-  const stored = localStorage.getItem(RECORDING_MODE_KEY);
-  return stored === "loop" || stored === "song" ? stored : "take";
+  try {
+    const stored = localStorage.getItem(RECORDING_MODE_KEY);
+    return stored === "loop" || stored === "song" ? stored : "take";
+  } catch {
+    return "take";
+  }
+}
+
+// FX dock collapse (sticky workstation layout), persisted like the recording tab.
+const FX_COLLAPSED_KEY = "bp:fxCollapsed";
+
+function readInitialFxCollapsed() {
+  try {
+    return localStorage.getItem(FX_COLLAPSED_KEY) === "true";
+  } catch {
+    return false;
+  }
 }
 
 // Song builder (0065): the active song id is a frontend choice, validated
@@ -144,6 +158,7 @@ function readInitialTransport() {
     tunerOpen: false, tunerMonitorMute: false, tunerFrequency: 0, tunerConfidence: 0, tunerReferencePitch: 440, tunerNote: "", tunerCents: 0,
      preRollActive: false, transportPosition: 0,
      practiceRunning: false, practicePosition: 0,
+     songPlaying: false, songPosition: 0, songSectionIndex: -1, songLoopSection: false, songCapture: null,
      takePending: false, takeLength: 0, takePlaying: false, takePosition: 0, takePeaks: [], takes: [], selectedTakeId: -1,
      takeTrimStart: 0, takeTrimEnd: 0, takeUndoAvailable: false,
      melodyAnalysing: false, melodyAnalysed: false, melodyPlaying: false, melodyPlayingSource: "", melodyPlayingId: -1, melodyPosition: 0, melodyLength: 0, melodyKey: "", melodyNotes: [],
@@ -205,6 +220,11 @@ function readInitialTransport() {
      transportPosition: Number(raw.transportPosition ?? 0),
      practiceRunning: Boolean(raw.practiceRunning),
      practicePosition: Number(raw.practicePosition ?? 0),
+     songPlaying: Boolean(raw.songPlaying),
+     songPosition: Number(raw.songPosition ?? 0),
+     songSectionIndex: Number(raw.songSectionIndex ?? -1),
+     songLoopSection: Boolean(raw.songLoopSection),
+     songCapture: raw.songCapture && typeof raw.songCapture === "object" ? raw.songCapture : null,
      takePending: Boolean(raw.takePending),
      takeLength: Number(raw.takeLength ?? 0),
      takeTrimStart: Number(raw.takeTrimStart ?? 0),
@@ -228,37 +248,139 @@ export default function App() {
   const [setlists, setSetlists] = useState(readInitialSetlists);
   const [songs, setSongs] = useState(readInitialSongs);
   const [activeSongId, setActiveSongId] = useState(readInitialActiveSongId);
-  // Song capture context (0065). Lifted out of <Song> because recording a
-  // section switches to the Take/Loop tab and unmounts the planner; the
-  // section badge and Save & attach need the remembered section afterwards.
-  const [songCapture, setSongCapture] = useState(null);
   const [transport, setTransport] = useState(readInitialTransport);
   const [notification, setNotification] = useState(null);
   const [dragActive, setDragActive] = useState(false);
-  const [vst3, setVst3] = useState({
-    chains: [],
-    openEditors: [],
-    available: [],
-    defaultFolder: "",
-    inputChannels: 2,
-    restoring: false,
-    restoreError: "",
-    quarantine: [],
+  const [vst3, setVst3] = useState(() => {
+    const initialPresets = getInitialData().chainPresets;
+    return {
+      chains: [],
+      openEditors: [],
+      chainPresets: Array.isArray(initialPresets) ? initialPresets : [],
+      available: [],
+      defaultFolder: "",
+      inputChannels: 2,
+      restoring: false,
+      restoreError: "",
+      quarantine: [],
+    };
   });
   const [scanState, setScanState] = useState({ active: false, current: 0, total: 0, currentFile: "", folder: "" });
+  const [theme, setTheme] = useState(() => {
+    try {
+      return localStorage.getItem("bp:theme") === "dark" ? "dark" : "light";
+    } catch {
+      return "light";
+    }
+  });
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("bp:theme", theme);
+    } catch {
+      /* ignore storage failures */
+    }
+  }, [theme]);
+  const toggleTheme = () => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
+
   const [recordingMode, setRecordingMode] = useState(readInitialRecordingMode);
+  const { scale = 1 } = useUiScale() ?? {};
+  const [fxCollapsed, setFxCollapsed] = useState(readInitialFxCollapsed);
+  const [libraryWidth, setLibraryWidth] = useState(() => {
+    try {
+      const v = Number(localStorage.getItem("bp:libraryWidth"));
+      return Number.isFinite(v) && v >= 190 && v <= 560 ? v : 300;
+    } catch {
+      return 300;
+    }
+  });
+  const [fxHeight, setFxHeight] = useState(() => {
+    try {
+      const raw = localStorage.getItem("bp:fxHeight");
+      if (raw === null || raw === "auto") return null;
+      const v = Number(raw);
+      return Number.isFinite(v) && v >= 88 && v <= 540 ? v : null;
+    } catch {
+      return null;
+    }
+  });
+  const [draggingSplit, setDraggingSplit] = useState(null);
+
+  const persistSplit = (key, value) => {
+    try {
+      localStorage.setItem(key, String(Math.round(value)));
+    } catch {
+      /* ignore storage failures */
+    }
+  };
+
+  const beginLibraryResize = (event) => {
+    event.preventDefault();
+    const startX = event.clientX;
+    const startWidth = libraryWidth;
+    const currentScale = scale || 1;
+    setDraggingSplit("library");
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+
+    const onMove = (moveEvent) => {
+      const dx = (startX - moveEvent.clientX) / currentScale;
+      setLibraryWidth(Math.max(190, Math.min(560, Math.round(startWidth + dx))));
+    };
+    const onUp = (upEvent) => {
+      const dx = (startX - upEvent.clientX) / currentScale;
+      const next = Math.max(190, Math.min(560, Math.round(startWidth + dx)));
+      setLibraryWidth(next);
+      persistSplit("bp:libraryWidth", next);
+      setDraggingSplit(null);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
+
+  const beginFxResize = (event) => {
+    event.preventDefault();
+    const startY = event.clientY;
+    const dockEl = event.currentTarget.nextElementSibling;
+    const measured = dockEl ? Math.round(dockEl.getBoundingClientRect().height / (scale || 1)) : 260;
+    const startHeight = fxHeight ?? measured;
+    const currentScale = scale || 1;
+    setDraggingSplit("fx");
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+
+    const onMove = (moveEvent) => {
+      const dy = (startY - moveEvent.clientY) / currentScale;
+      setFxHeight(Math.max(88, Math.min(540, Math.round(startHeight + dy))));
+    };
+    const onUp = (upEvent) => {
+      const dy = (startY - upEvent.clientY) / currentScale;
+      const next = Math.max(88, Math.min(540, Math.round(startHeight + dy)));
+      setFxHeight(next);
+      persistSplit("bp:fxHeight", next);
+      setDraggingSplit(null);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+  };
   const [practice, setPractice] = useState(readInitialPractice);
   // Session-only chord scratchpad (0058). Nothing is written to localStorage
   // or host state; the idea survives while the app is open.
-  const [chords, setChords] = useState({
-    root: 0,
-    scale: "major",
+  const [chords, setChords] = useState(() => ({
+    root: practice.root,
+    scale: practice.scale,
     sevenths: false,
     selectedPcs: [],
     view: "chords",
     previewScale: null,
     chordSet: [],
-  });
+  }));
 
   // Which header tool popover owns the live pitch analysis. The backend's
   // persisted `tunerOpen` flag is a single shared "analysis running" bit;
@@ -268,12 +390,7 @@ export default function App() {
   // same owner slot, so it still closes the others without starting the
   // worker. Only ever one of "tuner" / "scales" / "chords" / null.
   const [activeTool, setActiveTool] = useState(() => (transport.tunerOpen ? "tuner" : null));
-  // Which cluster (header or the sticky quick bar) hosts the open popover.
-  // Visual only: the same tool state drives both clusters.
-  const [toolHost, setToolHost] = useState("header");
-  const [barVisible, setBarVisible] = useState(false);
-  const monitorSectionRef = useRef(null);
-  const { scale = 1, overlayNode } = useUiScale() ?? {};
+  const { overlayNode } = useUiScale() ?? {};
 
   // Follow the authoritative backend analysis flag. A late host-state restore
   // can flip `tunerOpen` after the editor mounted: adopt an open analysis
@@ -286,59 +403,6 @@ export default function App() {
     setActiveTool((prev) => reconcileActiveTool(prev, transport.tunerOpen));
   }, [transport.tunerOpen]);
 
-  // Sticky quick-monitor bar (0059): show it once the Monitor section has
-  // scrolled fully above the viewport, and hide it once the section's top is
-  // back at/below the top edge. The two thresholds are the section's bottom
-  // and its top, so the dead band is as tall as the section and the boundary
-  // can never flicker. Measuring the rect in screen space also keeps this
-  // correct under the UI scale and window resize.
-  useEffect(() => {
-    const section = monitorSectionRef.current;
-    const scroller = document.querySelector(".ui-scroll");
-    if (!section || !scroller) return undefined;
-
-    let frame = 0;
-    const update = () => {
-      frame = 0;
-      const rect = section.getBoundingClientRect();
-      setBarVisible((prev) => {
-        if (rect.bottom <= 0) return true;
-        if (rect.top >= 0) return false;
-        return prev;
-      });
-    };
-    const schedule = () => {
-      if (!frame) frame = requestAnimationFrame(update);
-    };
-
-    update();
-    scroller.addEventListener("scroll", schedule, { passive: true });
-    window.addEventListener("resize", schedule);
-    return () => {
-      if (frame) cancelAnimationFrame(frame);
-      scroller.removeEventListener("scroll", schedule);
-      window.removeEventListener("resize", schedule);
-    };
-  }, []);
-
-  // Keep the popover on the visible cluster. Crossing the threshold while the
-  // tuner is open must neither strand the popover off-screen nor kill the
-  // analysis: it re-renders under the bar and keeps running.
-  useEffect(() => {
-    setToolHost((prev) => {
-      const desired = barVisible ? "bar" : "header";
-      return prev === desired ? prev : desired;
-    });
-  }, [barVisible]);
-
-  // Keyboard focus must never land underneath the overlay bar.
-  useEffect(() => {
-    const scroller = document.querySelector(".ui-scroll");
-    if (!scroller) return undefined;
-    scroller.style.scrollPaddingTop = barVisible ? `${Math.round(62 * scale)}px` : "";
-    return () => { scroller.style.scrollPaddingTop = ""; };
-  }, [barVisible, scale]);
-
   const handlePersistPractice = (root, scale) => {
     setPractice({ root, scale });
     persistPractice(root, scale);
@@ -350,8 +414,23 @@ export default function App() {
 
   const handleRecordingModeChange = (mode) => {
     setRecordingMode(mode);
-    localStorage.setItem(RECORDING_MODE_KEY, mode);
+    try {
+      localStorage.setItem(RECORDING_MODE_KEY, mode);
+    } catch {
+      // Persisting the tab choice is best-effort; a blocked storage
+      // (private mode, quota) must not break the switch.
+    }
   };
+
+  const handleToggleFxCollapsed = () => {
+    setFxCollapsed((prev) => {
+      const next = !prev;
+      try { localStorage.setItem(FX_COLLAPSED_KEY, String(next)); } catch { /* best-effort */ }
+      return next;
+    });
+  };
+
+  const handleDismissNotification = useCallback(() => setNotification(null), []);
 
   // Load a library snippet into the looper (0056): switch to the Loop tab so
   // the result is visible, then ask the backend to seed the loop.
@@ -457,6 +536,11 @@ export default function App() {
       }
 
       if (e.key === "Escape") {
+        // The Song tab owns Escape while it is on screen: it closes a picker
+        // first, then stops its capture/playback/rehearsal, and only then
+        // falls back to shared playback. Handling practice here as well would
+        // emit the stop twice.
+        if (recordingMode === "song") return;
         if (Number(transport.playingSnippetId ?? -1) >= 0) emit(FRONTEND_EVENTS.stopPlayback);
         if (transport.takePlaying && !capturing) emit(FRONTEND_EVENTS.setTakePlayback, { enabled: false });
         if (transport.practiceRunning) emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: false });
@@ -485,8 +569,10 @@ export default function App() {
   // stays up until the first chain snapshot arrives (covering the WebView2
   // boot + first round trip) and then until any deferred plugin restore
   // finishes — the backend loads saved VST3s one at a time on startup.
-  const [splashPhase, setSplashPhase] = useState("showing");
-  const [chainSnapshotReceived, setChainSnapshotReceived] = useState(false);
+  const forceSplashPreview = import.meta.env.DEV && typeof window !== "undefined" && new URLSearchParams(window.location.search).has("splash");
+  const isBrowserDevPreview = import.meta.env.DEV && typeof window !== "undefined" && !window.__JUCE__ && !forceSplashPreview;
+  const [splashPhase, setSplashPhase] = useState(isBrowserDevPreview ? "hidden" : "showing");
+  const [chainSnapshotReceived, setChainSnapshotReceived] = useState(isBrowserDevPreview);
   const mountedAt = useRef(Date.now());
 
   useEffect(() => {
@@ -613,6 +699,11 @@ export default function App() {
          transportPosition: Number(payload.transportPosition ?? 0),
          practiceRunning: payload.practiceRunning !== undefined ? Boolean(payload.practiceRunning) : prev.practiceRunning,
          practicePosition: payload.practicePosition !== undefined ? Number(payload.practicePosition) : prev.practicePosition,
+        songPlaying: payload.songPlaying !== undefined ? Boolean(payload.songPlaying) : prev.songPlaying,
+        songPosition: payload.songPosition !== undefined ? Number(payload.songPosition) : prev.songPosition,
+        songSectionIndex: payload.songSectionIndex !== undefined ? Number(payload.songSectionIndex) : prev.songSectionIndex,
+        songLoopSection: payload.songLoopSection !== undefined ? Boolean(payload.songLoopSection) : prev.songLoopSection,
+        songCapture: payload.songCapture !== undefined ? payload.songCapture : prev.songCapture,
          takePending: payload.takePending !== undefined ? Boolean(payload.takePending) : prev.takePending,
          takeLength: payload.takeLength !== undefined ? Number(payload.takeLength) : prev.takeLength,
          takeTrimStart: payload.takeTrimStart !== undefined ? Number(payload.takeTrimStart) : prev.takeTrimStart,
@@ -735,6 +826,7 @@ export default function App() {
 
       setChainSnapshotReceived(true);
       setVst3((prev) => {
+        const chainPresets = Array.isArray(payload.chainPresets) ? payload.chainPresets : prev.chainPresets;
         let chains = prev.chains;
         if (Array.isArray(payload.chains)) {
           chains = payload.chains.map((c) => normalizeChain(c, null));
@@ -752,6 +844,7 @@ export default function App() {
         return {
           chains,
           openEditors,
+          chainPresets,
           available,
           defaultFolder,
           inputChannels,
@@ -837,21 +930,19 @@ export default function App() {
     emit(FRONTEND_EVENTS.setClickAccents, { accents });
   };
 
-  // Tuner / Scales share one backend analysis. Selecting a tool while the
-  // other is open just switches the popover (the analysis stays running);
+  // Tuner / Analysis share one backend YIN pitch analysis. Selecting a tool
+  // while the other is open switches the popover (the analysis stays running);
   // selecting the active tool again closes it and stops the analysis.
-  // Chords never starts the analysis.
-  const isAnalysisTool = (tool) => tool === "tuner" || tool === "scales";
+  const isAnalysisTool = (tool) => tool === "tuner" || tool === "analysis";
 
   const applyToolOpen = (open) => {
     setTransport((prev) => ({ ...prev, tunerOpen: open }));
     emit(FRONTEND_EVENTS.setTunerOpen, { enabled: open });
   };
 
-  const handleToolToggle = (tool, host = "header") => {
+  const handleToolToggle = (tool) => {
     const next = activeTool === tool ? null : tool;
     setActiveTool(next);
-    if (next) setToolHost(host);
     applyToolOpen(isAnalysisTool(next));
   };
 
@@ -859,12 +950,8 @@ export default function App() {
     const tool = activeTool;
     setActiveTool(null);
     applyToolOpen(false);
-    // Return focus to the trigger in whichever cluster is on screen. The other
-    // copy is scrolled away or translated off, and focusing it would scroll
-    // the page.
-    const cluster = barVisible ? ".quick-bar" : ".app-header";
     requestAnimationFrame(() => {
-      document.querySelector(`${cluster} [data-tool="${tool}"]`)?.focus();
+      document.querySelector(`.daw-topbar [data-tool="${tool}"]`)?.focus();
     });
   };
 
@@ -994,6 +1081,31 @@ export default function App() {
     }
   };
 
+  // Apply a document edit to App's songs state immediately, so the next edit
+  // (a blur followed by a click, or two shortcuts in one turn) builds on the
+  // new document instead of the prop that predates the backend echo. Takes
+  // and activeTakeId are backend-owned (SongStore::mergeFrontendDocument):
+  // keep the copy App already has for a matching section, so an optimistic
+  // document can never resurrect a deleted take or clear the active one.
+  const handleSongChange = (song) => {
+    if (!song) return;
+    setSongs((prev) => {
+      const index = prev.findIndex((entry) => entry.id === song.id);
+      const known = index >= 0 ? prev[index] : null;
+      const sections = song.sections.map((section) => {
+        const existing = known?.sections.find((entry) => entry.id === section.id);
+        return existing
+          ? { ...section, takes: existing.takes, activeTakeId: existing.activeTakeId }
+          : section;
+      });
+      const merged = { ...song, sections };
+      if (index < 0) return [...prev, merged];
+      const next = [...prev];
+      next[index] = merged;
+      return next;
+    });
+  };
+
   useEffect(() => {
     const current = activeSongIdRef.current;
     if (songs.length === 0) {
@@ -1004,36 +1116,6 @@ export default function App() {
       handleActiveSongChange(songs[0].id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [songs]);
-
-  // A section capture context goes stale when the take/loop is discarded from
-  // the Take or Loop tab instead of the Song tab. Poll (with a short grace so
-  // the click that armed it isn't mistaken for a stale capture before the
-  // first transport push) and clear it once the media is gone and nothing is
-  // recording.
-  const transportRef = useRef(transport);
-  transportRef.current = transport;
-
-  useEffect(() => {
-    if (!songCapture) return undefined;
-    const armedAt = Number(songCapture.startedAt ?? Date.now());
-
-    const check = () => {
-      const current = transportRef.current;
-      const capturingNow = Boolean(current.recording || current.preRollActive
-        || current.looperRecording || current.looperPreRoll);
-      if (capturingNow) return;
-      if (Date.now() - armedAt < 1500) return;
-
-      const gone = songCapture.mode === "take"
-        ? !current.takePending
-        : Number(current.audioLoopLength ?? 0) <= 0;
-      if (gone) setSongCapture(null);
-    };
-
-    check();
-    const timer = setInterval(check, 750);
-    return () => clearInterval(timer);
-  }, [songCapture]);
 
   const playingSnippet = transport.playingSnippetId >= 0 ? snippets.find((s) => s.id === transport.playingSnippetId) : null;
   const playPositionSeconds = playingSnippet && playingSnippet.sampleRate > 0
@@ -1128,273 +1210,317 @@ export default function App() {
   };
 
   return (
-    <main className="app">
-      <header className="app-header">
+    <main className="app daw-shell">
+      <header className="daw-topbar">
         <div className="app-brand">
           <img src={iconUrl} alt="BluePrinter logo" className="app-logo" />
           <div className="app-brand-text">
             <h1>BluePrinter</h1>
-            <p>Record a take, name it, note what to work on.</p>
-          </div>
-        </div>
-        <PracticeTools
-          host="header"
-          className="header-tools"
-          activeTool={activeTool}
-          toolHost={toolHost}
-          onToggle={handleToolToggle}
-          onClose={handleToolClose}
-          transport={transport}
-          playingSnippet={playingSnippet}
-          practice={practice}
-          onPersistPractice={handlePersistPractice}
-          chords={chords}
-          onChordsChange={handleChordsChange}
-          onTunerReferenceChange={handleTunerReferenceChange}
-          onTunerMonitorMuteChange={handleTunerMonitorMuteChange}
-        />
-      </header>
-
-      <section ref={monitorSectionRef} className="bp-section control-deck" aria-label="Monitoring controls">
-        <div className="bp-section-head">
-          <span className="section-index" aria-hidden="true">01</span>
-          <h2 className="bp-section-title">Monitor</h2>
-        </div>
-        <div className="bp-section-body">
-          <HeaderControls
-            input={input}
-            onInputChange={handleInputChange}
-            output={output}
-            onOutputChange={handleOutputChange}
-            bpm={transport.bpm}
-            onBpmChange={handleBpmChange}
-            onTapTempo={handleTapTempo}
-            dryLevel={transport.dryLevel}
-            onDryLevelChange={handleDryLevelChange}
-            clipGuardEnabled={transport.clipGuardEnabled}
-            clipGuardCeiling={transport.clipGuardCeiling}
-            onClipGuardChange={handleClipGuardChange}
-            onClipGuardCeilingChange={handleClipGuardCeilingChange}
-            transport={transport}
-            onResetClip={handleResetClip}
-          />
-        </div>
-      </section>
-
-      <section className="bp-section recording-section" aria-label="Recording">
-        <div className="bp-section-head recording-section-head">
-          <span className="section-index" aria-hidden="true">02</span>
-          <h2 className="bp-section-title">Record</h2>
-          <div className="record-tools">
-            <div
-              className="recording-tabs"
-              role="tablist"
-              aria-label="Recording approach"
-              onKeyDown={handleRecordingTabsKeyDown}
-            >
-              <button
-                type="button"
-                role="tab"
-                id="recording-tab-take"
-                aria-selected={recordingMode === "take"}
-                aria-controls="recording-panel-take"
-                tabIndex={recordingMode === "take" ? 0 : -1}
-                className={`recording-tab ${recordingMode === "take" ? "is-active" : ""}`}
-                onClick={() => handleRecordingModeChange("take")}
-              >
-                Take
-                {transport.takePending ? (
-                  <span className="recording-tab-badge" title="Unsaved take — review it" aria-label="Unsaved take pending" />
-                ) : null}
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="recording-tab-loop"
-                aria-selected={recordingMode === "loop"}
-                aria-controls="recording-panel-loop"
-                tabIndex={recordingMode === "loop" ? 0 : -1}
-                className={`recording-tab ${recordingMode === "loop" ? "is-active" : ""}`}
-                onClick={() => handleRecordingModeChange("loop")}
-              >
-                Loop
-              </button>
-              <button
-                type="button"
-                role="tab"
-                id="recording-tab-song"
-                aria-selected={recordingMode === "song"}
-                aria-controls="recording-panel-song"
-                tabIndex={recordingMode === "song" ? 0 : -1}
-                className={`recording-tab ${recordingMode === "song" ? "is-active" : ""}`}
-                onClick={() => handleRecordingModeChange("song")}
-              >
-                Song
-                {songCapture ? (
-                  <span className="recording-tab-badge" title="Section capture waiting to attach" aria-label="Section capture pending" />
-                ) : null}
-              </button>
-            </div>
-
-            <SyncControls
-              metronomeEnabled={transport.metronomeEnabled !== false}
-              onMetronomeChange={handleMetronomeChange}
-              clickLevel={transport.clickLevel}
-              onClickLevelChange={handleClickLevelChange}
-              clickDuringCapture={transport.clickDuringCapture !== false}
-              onClickDuringCaptureChange={handleClickDuringCaptureChange}
-              clickParams={transport}
-              clickSubdivision={transport.clickSubdivision}
-              onClickSubdivisionChange={handleClickSubdivisionChange}
-              clickAccents={transport.clickAccents}
-              onClickAccentsChange={handleClickAccentsChange}
-              timeSignatureNumerator={transport.timeSignatureNumerator}
-              timeSignatureDenominator={transport.timeSignatureDenominator}
-              onTimeSignatureChange={handleTimeSignatureChange}
-              midiClockEnabled={Boolean(transport.midiClockEnabled)}
-              onMidiClockChange={handleMidiClockChange}
-              midiClockOnRecord={Boolean(transport.midiClockOnRecord)}
-              onMidiClockOnRecordChange={handleMidiClockOnRecordChange}
-              midiOutputDevice={transport.midiOutputDevice}
-              midiOutputDeviceList={transport.midiOutputDeviceList}
-              onMidiDeviceChange={handleMidiDeviceChange}
-              captureStemsEnabled={Boolean(transport.captureStemsEnabled)}
-              onCaptureStemsChange={(enabled) => emit(FRONTEND_EVENTS.setCaptureStems, { enabled })}
-            />
           </div>
         </div>
 
-        <div className="bp-section-body">
-          {recordingMode === "take" ? (
-            <div id="recording-panel-take" className="recording-panel" role="tabpanel" aria-labelledby="recording-tab-take">
-              <Transport
-                transport={transport}
-                bpm={transport.bpm}
-                countInBeats={transport.countInBeats}
-                onCountInBeatsChange={handleCountInBeatsChange}
-                onResetClip={handleResetClip}
-              />
-
-              <TakeReview transport={transport} />
-            </div>
-          ) : recordingMode === "loop" ? (
-            <div id="recording-panel-loop" className="recording-panel" role="tabpanel" aria-labelledby="recording-tab-loop">
-              <Looper
-                transport={transport}
-                onOverdubChange={handleLooperOverdubChange}
-                onLoopLevelChange={handleLoopLevelChange}
-                onOverdubLevelChange={handleOverdubLevelChange}
-                onResetClip={handleResetClip}
-              />
-            </div>
-          ) : (
-            <div id="recording-panel-song" className="recording-panel" role="tabpanel" aria-labelledby="recording-tab-song">
-              <Song
-                songs={songs}
-                snippets={snippets}
-                transport={transport}
-                activeSongId={activeSongId}
-                onActiveSongChange={handleActiveSongChange}
-                onSwitchTab={handleRecordingModeChange}
-                pendingCapture={songCapture}
-                onPendingCaptureChange={setSongCapture}
-              />
-            </div>
-          )}
-        </div>
-      </section>
-
-      <PluginChain
-        chainState={{ chains: vst3.chains, openEditors: vst3.openEditors }}
-        inputChannels={vst3.inputChannels}
-        chainLevels={transport.chainLevels}
-        availablePlugins={vst3.available}
-        defaultFolder={vst3.defaultFolder}
-        scanState={scanState}
-      />
-
-      <section
-        className={`bp-section library-section ${dragActive ? "is-drag-target" : ""}`}
-        aria-label="Library"
-        onDragOver={handleLibraryDragOver}
-        onDragEnter={handleLibraryDragOver}
-        onDragLeave={handleLibraryDragLeave}
-        onDrop={handleLibraryDrop}
-      >
-        <div className="bp-section-head">
-          <span className="section-index" aria-hidden="true">04</span>
-          <h2 className="bp-section-title">Library</h2>
-          <button
-            type="button"
-            className="btn btn-sm library-import-btn"
-            onClick={() => emit(FRONTEND_EVENTS.importAudio)}
-            title="Import WAV/AIFF/FLAC/OGG/MP3 files into the library"
-          >
-            <IconArrowDown size={13} />
-            Import audio…
-          </button>
-        </div>
-        <div className="bp-section-body">
-          <ErrorBoundary>
-            <LibraryFolderRow
-              folder={transport.libraryFolder}
-              error={transport.lastSaveError}
-            />
-          </ErrorBoundary>
-
-          <ErrorBoundary>
-            <SnippetList
-              snippets={snippets}
-              tagNames={tagNames}
-              setlists={setlists}
-              onRenameTag={handleRenameTag}
-              onCreateSetlist={handleCreateSetlist}
-              onRenameSetlist={handleRenameSetlist}
-              onDeleteSetlist={handleDeleteSetlist}
-              onToggleSnippetSetlist={handleToggleSnippetSetlist}
-              onSetSetlistOrder={handleSetSetlistOrder}
-              playingSnippetId={transport.playingSnippetId}
-              playPositionSeconds={playPositionSeconds}
-              melodyPlayingSource={transport.melodyPlayingSource}
-              melodyPlayingId={transport.melodyPlayingId}
-              loopHasLoop={Number(transport.audioLoopLength) > 0}
-              onLoadIntoLooper={handleLoadIntoLooper}
-              folder={transport.libraryFolder}
-            />
-          </ErrorBoundary>
-        </div>
-      </section>
-
-      {overlayNode ? createPortal(
-        <QuickBar
-          visible={barVisible}
+        <HeaderControls
           input={input}
           onInputChange={handleInputChange}
           output={output}
           onOutputChange={handleOutputChange}
+          bpm={transport.bpm}
+          onBpmChange={handleBpmChange}
+          onTapTempo={handleTapTempo}
           dryLevel={transport.dryLevel}
           onDryLevelChange={handleDryLevelChange}
+          clipGuardEnabled={transport.clipGuardEnabled}
+          clipGuardCeiling={transport.clipGuardCeiling}
+          onClipGuardChange={handleClipGuardChange}
+          onClipGuardCeilingChange={handleClipGuardCeilingChange}
           transport={transport}
           onResetClip={handleResetClip}
-          activeTool={activeTool}
-          toolHost={toolHost}
-          onToggle={handleToolToggle}
-          onClose={handleToolClose}
-          playingSnippet={playingSnippet}
-          practice={practice}
-          onPersistPractice={handlePersistPractice}
-          chords={chords}
-          onChordsChange={handleChordsChange}
-          onTunerReferenceChange={handleTunerReferenceChange}
-          onTunerMonitorMuteChange={handleTunerMonitorMuteChange}
-        />,
-        overlayNode,
-      ) : null}
+        />
+
+        <div className="daw-topbar-right">
+          <PracticeTools
+            host="header"
+            className="header-tools"
+            activeTool={activeTool}
+            toolHost="header"
+            onToggle={handleToolToggle}
+            onClose={handleToolClose}
+            transport={transport}
+            playingSnippet={playingSnippet}
+            practice={practice}
+            onPersistPractice={handlePersistPractice}
+            chords={chords}
+            onChordsChange={handleChordsChange}
+            onTunerReferenceChange={handleTunerReferenceChange}
+            onTunerMonitorMuteChange={handleTunerMonitorMuteChange}
+          />
+          <button
+            type="button"
+            className="header-tool theme-toggle-btn"
+            onClick={toggleTheme}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            aria-pressed={theme === "dark"}
+          >
+            {theme === "dark" ? <IconSun size={13} /> : <IconMoon size={13} />}
+          </button>
+        </div>
+      </header>
+
+      <div
+        className={`daw-workspace ${draggingSplit ? `is-resizing-${draggingSplit}` : ""}`.trim()}
+        style={{ "--daw-library-width": `${libraryWidth}px` }}
+      >
+        <div
+          className={`daw-main ${fxCollapsed ? "is-fx-collapsed" : ""} ${fxHeight != null ? "is-fx-custom" : ""}`.trim()}
+          data-mode={recordingMode}
+        >
+          <section className="daw-record-pane recording-section" aria-label="Recording">
+            <div className="bp-section-head recording-section-head">
+              <span className="section-index" aria-hidden="true">02</span>
+              <h2 className="bp-section-title">Record</h2>
+              <div className="record-tools">
+                <div
+                  className="recording-tabs"
+                  role="tablist"
+                  aria-label="Recording approach"
+                  onKeyDown={handleRecordingTabsKeyDown}
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    id="recording-tab-take"
+                    aria-selected={recordingMode === "take"}
+                    aria-controls="recording-panel-take"
+                    tabIndex={recordingMode === "take" ? 0 : -1}
+                    className={`recording-tab ${recordingMode === "take" ? "is-active" : ""}`}
+                    onClick={() => handleRecordingModeChange("take")}
+                  >
+                    Take
+                    {transport.takePending ? (
+                      <span className="recording-tab-badge" title="Unsaved take — review it" aria-label="Unsaved take pending" />
+                    ) : null}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="recording-tab-loop"
+                    aria-selected={recordingMode === "loop"}
+                    aria-controls="recording-panel-loop"
+                    tabIndex={recordingMode === "loop" ? 0 : -1}
+                    className={`recording-tab ${recordingMode === "loop" ? "is-active" : ""}`}
+                    onClick={() => handleRecordingModeChange("loop")}
+                  >
+                    Loop
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    id="recording-tab-song"
+                    aria-selected={recordingMode === "song"}
+                    aria-controls="recording-panel-song"
+                    tabIndex={recordingMode === "song" ? 0 : -1}
+                    className={`recording-tab ${recordingMode === "song" ? "is-active" : ""}`}
+                    onClick={() => handleRecordingModeChange("song")}
+                  >
+                    Song
+                    {transport.songCapture?.active ? (
+                      <span className="recording-tab-badge" title="Recording a song section" aria-label="Song section recording" />
+                    ) : null}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="recording-sync-row">
+              <SyncControls
+                metronomeEnabled={transport.metronomeEnabled !== false}
+                onMetronomeChange={handleMetronomeChange}
+                clickLevel={transport.clickLevel}
+                onClickLevelChange={handleClickLevelChange}
+                clickDuringCapture={transport.clickDuringCapture !== false}
+                onClickDuringCaptureChange={handleClickDuringCaptureChange}
+                clickParams={transport}
+                clickSubdivision={transport.clickSubdivision}
+                onClickSubdivisionChange={handleClickSubdivisionChange}
+                clickAccents={transport.clickAccents}
+                onClickAccentsChange={handleClickAccentsChange}
+                timeSignatureNumerator={transport.timeSignatureNumerator}
+                timeSignatureDenominator={transport.timeSignatureDenominator}
+                onTimeSignatureChange={handleTimeSignatureChange}
+                midiClockEnabled={Boolean(transport.midiClockEnabled)}
+                onMidiClockChange={handleMidiClockChange}
+                midiClockOnRecord={Boolean(transport.midiClockOnRecord)}
+                onMidiClockOnRecordChange={handleMidiClockOnRecordChange}
+                midiOutputDevice={transport.midiOutputDevice}
+                midiOutputDeviceList={transport.midiOutputDeviceList}
+                onMidiDeviceChange={handleMidiDeviceChange}
+                captureStemsEnabled={Boolean(transport.captureStemsEnabled)}
+                onCaptureStemsChange={(enabled) => emit(FRONTEND_EVENTS.setCaptureStems, { enabled })}
+              />
+            </div>
+
+            <div className="bp-section-body">
+              {recordingMode === "take" ? (
+                <div id="recording-panel-take" className="recording-panel" role="tabpanel" aria-labelledby="recording-tab-take">
+                  <Transport
+                    transport={transport}
+                    bpm={transport.bpm}
+                    countInBeats={transport.countInBeats}
+                    onCountInBeatsChange={handleCountInBeatsChange}
+                    onResetClip={handleResetClip}
+                  />
+
+                  <TakeReview transport={transport} />
+                </div>
+              ) : recordingMode === "loop" ? (
+                <div id="recording-panel-loop" className="recording-panel" role="tabpanel" aria-labelledby="recording-tab-loop">
+                  <Looper
+                    transport={transport}
+                    onOverdubChange={handleLooperOverdubChange}
+                    onLoopLevelChange={handleLoopLevelChange}
+                    onOverdubLevelChange={handleOverdubLevelChange}
+                    onResetClip={handleResetClip}
+                  />
+                </div>
+              ) : (
+                <div id="recording-panel-song" className="recording-panel" role="tabpanel" aria-labelledby="recording-tab-song">
+                  <ErrorBoundary>
+                    <Song
+                      songs={songs}
+                      snippets={snippets}
+                      transport={transport}
+                      activeSongId={activeSongId}
+                      onActiveSongChange={handleActiveSongChange}
+                      onSongChange={handleSongChange}
+                    />
+                  </ErrorBoundary>
+                </div>
+              )}
+            </div>
+          </section>
+
+          {!fxCollapsed ? (
+            <div
+              className={`daw-splitter daw-splitter--h ${draggingSplit === "fx" ? "is-active" : ""}`}
+              role="separator"
+              aria-orientation="horizontal"
+              aria-label="Resize FX chains rack height"
+              aria-valuemin={88}
+              aria-valuemax={540}
+              aria-valuenow={fxHeight ?? 260}
+              tabIndex={0}
+              title="Drag to resize FX chains rack (double-click to auto-balance)"
+              onPointerDown={beginFxResize}
+              onDoubleClick={() => { setFxHeight(null); try { localStorage.setItem("bp:fxHeight", "auto"); } catch { /* ignore */ } }}
+              onKeyDown={(e) => {
+                const cur = fxHeight ?? 260;
+                if (e.key === "ArrowUp") { e.preventDefault(); const n = Math.min(540, cur + 20); setFxHeight(n); persistSplit("bp:fxHeight", n); }
+                else if (e.key === "ArrowDown") { e.preventDefault(); const n = Math.max(88, cur - 20); setFxHeight(n); persistSplit("bp:fxHeight", n); }
+              }}
+            />
+          ) : null}
+
+          <div
+            className={`daw-fx-dock ${fxCollapsed ? "is-collapsed" : ""}`}
+            style={fxCollapsed || fxHeight == null ? undefined : { height: `${fxHeight}px` }}
+          >
+            <ErrorBoundary>
+              <PluginChain
+                chainState={{
+                  chains: vst3.chains,
+                  openEditors: vst3.openEditors,
+                  chainPresets: vst3.chainPresets,
+                  restoring: vst3.restoring,
+                }}
+                inputChannels={vst3.inputChannels}
+                chainLevels={transport.chainLevels}
+                availablePlugins={vst3.available}
+                defaultFolder={vst3.defaultFolder}
+                scanState={scanState}
+                collapsed={fxCollapsed}
+                onToggleCollapse={handleToggleFxCollapsed}
+              />
+            </ErrorBoundary>
+          </div>
+        </div>
+
+        <div
+          className={`daw-splitter daw-splitter--v ${draggingSplit === "library" ? "is-active" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize Library rail width"
+          aria-valuemin={190}
+          aria-valuemax={560}
+          aria-valuenow={libraryWidth}
+          tabIndex={0}
+          title="Drag to resize Library panel (double-click to reset)"
+          onPointerDown={beginLibraryResize}
+          onDoubleClick={() => { setLibraryWidth(300); persistSplit("bp:libraryWidth", 300); }}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") { e.preventDefault(); const n = Math.min(560, libraryWidth + 20); setLibraryWidth(n); persistSplit("bp:libraryWidth", n); }
+            else if (e.key === "ArrowRight") { e.preventDefault(); const n = Math.max(190, libraryWidth - 20); setLibraryWidth(n); persistSplit("bp:libraryWidth", n); }
+          }}
+        />
+
+        <aside
+          className={`daw-library-rail ${dragActive ? "is-drag-target" : ""}`}
+          aria-label="Library"
+          onDragOver={handleLibraryDragOver}
+          onDragEnter={handleLibraryDragOver}
+          onDragLeave={handleLibraryDragLeave}
+          onDrop={handleLibraryDrop}
+        >
+          <div className="daw-library-head">
+            <div className="daw-library-title-row">
+              <span className="section-index" aria-hidden="true">04</span>
+              <h2 className="bp-section-title">Library</h2>
+              <button
+                type="button"
+                className="btn btn-sm library-import-btn"
+                onClick={() => emit(FRONTEND_EVENTS.importAudio)}
+                title="Import WAV/AIFF/FLAC/OGG/MP3 files into the library"
+              >
+                <IconArrowDown size={13} />
+                Import audio…
+              </button>
+            </div>
+            <ErrorBoundary>
+              <LibraryFolderRow
+                folder={transport.libraryFolder}
+                error={transport.lastSaveError}
+              />
+            </ErrorBoundary>
+          </div>
+          <div className="daw-library-body">
+            <ErrorBoundary>
+              <SnippetList
+                snippets={snippets}
+                tagNames={tagNames}
+                setlists={setlists}
+                onRenameTag={handleRenameTag}
+                onCreateSetlist={handleCreateSetlist}
+                onRenameSetlist={handleRenameSetlist}
+                onDeleteSetlist={handleDeleteSetlist}
+                onToggleSnippetSetlist={handleToggleSnippetSetlist}
+                onSetSetlistOrder={handleSetSetlistOrder}
+                playingSnippetId={transport.playingSnippetId}
+                playPositionSeconds={playPositionSeconds}
+                melodyPlayingSource={transport.melodyPlayingSource}
+                melodyPlayingId={transport.melodyPlayingId}
+                loopHasLoop={Number(transport.audioLoopLength) > 0}
+                onLoadIntoLooper={handleLoadIntoLooper}
+                folder={transport.libraryFolder}
+              />
+            </ErrorBoundary>
+          </div>
+        </aside>
+      </div>
 
       {createPortal(
         <Notification
           notification={notification}
-          onDismiss={() => setNotification(null)}
+          onDismiss={handleDismissNotification}
         />,
         document.body,
       )}
@@ -1415,49 +1541,51 @@ export default function App() {
         document.body,
       )}
 
-      <footer className="app-footer">
+      <footer className="daw-statusbar">
         <span className="app-footer-note">
-          Takes stay in memory until you save or discard them — pick a library folder so saves have a destination.
+          Takes stay in memory until saved — choose a library folder so saves have a destination.
         </span>
-        <details className={`plugins-help ${vst3.quarantine.length > 0 ? "has-warning" : ""}`}>
-          <summary title="Discovered plugins and quarantine">Plugins</summary>
-          <PluginManager
-            plugins={vst3.available}
-            quarantine={vst3.quarantine}
-            scanState={scanState}
-            onRescan={() => emit(FRONTEND_EVENTS.scanVst3Folder)}
-            onClearQuarantine={(file) => emit(FRONTEND_EVENTS.clearPluginQuarantine, { file })}
-          />
-        </details>
-        <details className={`diagnostics-help ${vst3.restoreError ? "has-warning" : ""}`}>
-          <summary title="Crash and restore diagnostics">Diagnostics</summary>
-          <div className="diagnostics-panel" role="group" aria-label="Diagnostics">
-            {vst3.restoreError ? (
-              <p className="diagnostics-warning">Last chain restore: {vst3.restoreError}</p>
-            ) : null}
-            <div className="diagnostics-actions">
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => emit(FRONTEND_EVENTS.copyDiagnostics)}
-              >
-                Copy diagnostics
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => emit(FRONTEND_EVENTS.openDiagnosticsFolder)}
-              >
-                Open folder
-              </button>
+        <div className="daw-statusbar-actions">
+          <details className={`plugins-help ${vst3.quarantine.length > 0 ? "has-warning" : ""}`}>
+            <summary title="Discovered plugins and quarantine">Plugins</summary>
+            <PluginManager
+              plugins={vst3.available}
+              quarantine={vst3.quarantine}
+              scanState={scanState}
+              onRescan={() => emit(FRONTEND_EVENTS.scanVst3Folder)}
+              onClearQuarantine={(file) => emit(FRONTEND_EVENTS.clearPluginQuarantine, { file })}
+            />
+          </details>
+          <details className={`diagnostics-help ${vst3.restoreError ? "has-warning" : ""}`}>
+            <summary title="Crash and restore diagnostics">Diagnostics</summary>
+            <div className="diagnostics-panel" role="group" aria-label="Diagnostics">
+              {vst3.restoreError ? (
+                <p className="diagnostics-warning">Last chain restore: {vst3.restoreError}</p>
+              ) : null}
+              <div className="diagnostics-actions">
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => emit(FRONTEND_EVENTS.copyDiagnostics)}
+                >
+                  Copy diagnostics
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => emit(FRONTEND_EVENTS.openDiagnosticsFolder)}
+                >
+                  Open folder
+                </button>
+              </div>
+              <p className="diagnostics-hint">
+                App and OS version, crash info, restore errors and the plugin quarantine — no audio
+                or personal files. For full crash dumps, the copied report includes the elevated WER
+                LocalDumps command.
+              </p>
             </div>
-            <p className="diagnostics-hint">
-              App and OS version, crash info, restore errors and the plugin quarantine — no audio
-              or personal files. For full crash dumps, the copied report includes the elevated WER
-              LocalDumps command.
-            </p>
-          </div>
-        </details>
+          </details>
+        </div>
       </footer>
     </main>
   );

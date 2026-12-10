@@ -1,3 +1,5 @@
+> Superseded on song audio ownership and playback by ADR-0010 (0068); the "not a timeline" boundary remains.
+
 # The song builder is a plan, not a timeline
 
 The Record section gained a third tab, **Song**, beside Take and Loop (0065). A

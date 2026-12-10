@@ -2,6 +2,7 @@
 #include "SoftClip.h"
 
 #include <cmath>
+#include <limits>
 
 // Monitor/output soft-clip guard (0048): fixed tanh saturation bounded by the
 // ceiling (see Source/SoftClip.h).
@@ -189,4 +190,74 @@ BP_TEST (SoftClip_processBufferLatchAndBounds)
         BP_CHECK_EQ (buffer.getSample (0, 1), 0.1f);
         BP_CHECK_EQ (buffer.getSample (1, 1), 0.1f);
     }
+}
+
+BP_TEST (SoftClip_shapeTreatsNonFiniteAsZero)
+{
+    const float ceiling = SoftClip::ceilingGain (-1.0f);
+
+    for (const float x : { std::numeric_limits<float>::quiet_NaN(),
+                           std::numeric_limits<float>::infinity(),
+                           -std::numeric_limits<float>::infinity() })
+    {
+        const float y = SoftClip::shape (x, ceiling);
+        BP_CHECK_EQ (y, 0.0f);
+        BP_CHECK (std::isfinite (y));
+    }
+}
+
+BP_TEST (SoftClip_processBufferNonFiniteBecomesZeroAndDoesNotLatch)
+{
+    const float ceiling = SoftClip::ceilingGain (-1.0f);
+    const float nan     = std::numeric_limits<float>::quiet_NaN();
+    const float inf     = std::numeric_limits<float>::infinity();
+
+    // Non-finite samples must become 0 and must never engage the latch: every
+    // finite sample here stays below the ceiling.
+    auto buffer = makeBuffer ({ nan, 0.1f, -0.2f }, { inf, -inf, 0.25f });
+    const bool engaged = SoftClip::processBuffer (buffer, 3, ceiling, true);
+
+    BP_CHECK (! engaged);
+    for (int channel = 0; channel < 2; ++channel)
+        for (int i = 0; i < 3; ++i)
+            BP_CHECK (std::isfinite (buffer.getSample (channel, i)));
+
+    BP_CHECK_EQ (buffer.getSample (0, 0), 0.0f);   // NaN
+    BP_CHECK_EQ (buffer.getSample (1, 0), 0.0f);   // +Inf
+    BP_CHECK_EQ (buffer.getSample (1, 1), 0.0f);   // -Inf
+
+    // Finite samples are still shaped normally in the same pass.
+    BP_CHECK_NEAR (buffer.getSample (0, 1), SoftClip::shape (0.1f, ceiling), 1.0e-6);
+    BP_CHECK_NEAR (buffer.getSample (1, 2), SoftClip::shape (0.25f, ceiling), 1.0e-6);
+
+    // A finite sample above the ceiling still latches and clips; the NaN
+    // alongside it is zeroed.
+    auto hot = makeBuffer ({ nan, 2.0f }, { 0.0f, 0.0f });
+    BP_CHECK (SoftClip::processBuffer (hot, 2, ceiling, true));
+    BP_CHECK_EQ (hot.getSample (0, 0), 0.0f);
+    BP_CHECK_NEAR (hot.getSample (0, 1), SoftClip::shape (2.0f, ceiling), 1.0e-6);
+}
+
+BP_TEST (SoftClip_nonFiniteInputsBecomeSilence)
+{
+    const float ceiling = SoftClip::ceilingGain (-1.0f);
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float inf = std::numeric_limits<float>::infinity();
+
+    BP_CHECK_EQ (SoftClip::shape (nan, ceiling), 0.0f);
+    BP_CHECK_EQ (SoftClip::shape (inf, ceiling), 0.0f);
+    BP_CHECK_EQ (SoftClip::shape (-inf, ceiling), 0.0f);
+
+    // processBuffer must emit finite zeros for non-finite input and never
+    // poison the buffer.
+    auto buffer = makeBuffer ({ nan, inf, -inf }, { inf, nan, -inf });
+    SoftClip::processBuffer (buffer, 3, ceiling, true);
+
+    for (int channel = 0; channel < 2; ++channel)
+        for (int i = 0; i < 3; ++i)
+        {
+            const float y = buffer.getSample (channel, i);
+            BP_CHECK (std::isfinite (y));
+            BP_CHECK_EQ (y, 0.0f);
+        }
 }

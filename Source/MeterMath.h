@@ -22,7 +22,9 @@ namespace MeterMath
     };
 
     // Peak and RMS across every channel over the first numSamples samples,
-    // scaled by gain. Returns zeros when numSamples <= 0.
+    // scaled by gain. Non-finite samples (a buggy plugin's NaN/Inf) are
+    // ignored entirely so they cannot poison the meter. Returns zeros when
+    // numSamples <= 0.
     inline Measurement measure (const juce::AudioBuffer<float>& source, int numSamples, float gain)
     {
         Measurement m;
@@ -39,6 +41,8 @@ namespace MeterMath
             for (int i = 0; i < numSamples; ++i)
             {
                 const float v = data[i];
+                if (! std::isfinite (v))
+                    continue;   // ignore a non-finite sample entirely
                 peak = juce::jmax (peak, std::abs (v));
                 sumSquares += static_cast<double> (v) * static_cast<double> (v);
                 ++counted;
@@ -55,6 +59,9 @@ namespace MeterMath
     // in blocks. <= 0 snaps straight to the target.
     inline float smoothLevel (float previous, float target, float smoothing)
     {
+        if (! std::isfinite (previous) || ! std::isfinite (target))
+            return 0.0f;
+
         if (smoothing <= 0.0f)
             return target;
         const float alpha = 1.0f / smoothing;

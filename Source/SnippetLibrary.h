@@ -17,6 +17,11 @@ struct Snippet
     std::vector<float> peaks;
     juce::Time creationTime;
     juce::String savedPath;
+    // Imported snippets are backed by an external file the app does not own.
+    // Their savedPath is the source (for duplicate detection / Reveal) and
+    // must never be deleted or have a sidecar written beside it. Saving the
+    // snippet into the library folder clears this flag.
+    bool isImported = false;
     // Detected musical key, populated by KeyDetector when the user
     // runs "Detect key" on the snippet. Empty string means either no
     // detection has been run yet, or the detector returned no result

@@ -17,6 +17,8 @@ bool StemCapture::arm (const juce::String& newSource,
                        const std::vector<juce::String>& chainNames,
                        int numChannelsToUse, int64_t maxSamples)
 {
+    const juce::ScopedLock sl (stemLock);
+
     clear();
 
     if (maxSamples <= 0)
@@ -75,6 +77,8 @@ void StemCapture::finalise (int64_t newLength)
 
 void StemCapture::clear()
 {
+    const juce::ScopedLock sl (stemLock);
+
     // Deliberately does not touch the buffers: a capture may still be
     // finishing its last block on the audio thread. arm() zeroes them.
     armed.store (false, std::memory_order_release);
@@ -85,6 +89,8 @@ void StemCapture::clear()
 
 void StemCapture::release()
 {
+    const juce::ScopedLock sl (stemLock);
+
     armed.store (false, std::memory_order_release);
     length.store (0, std::memory_order_release);
     source.clear();
@@ -96,6 +102,10 @@ void StemCapture::writeStem (int index, const juce::AudioBuffer<float>& src,
                              int64_t pos, float gain, int numSamples,
                              int sourceOffset)
 {
+    const juce::ScopedTryLock tryLock (stemLock);
+    if (! tryLock.isLocked())
+        return;
+
     if (! armed.load (std::memory_order_acquire))
         return;
     if (index < 0 || index >= static_cast<int> (stems.size()))

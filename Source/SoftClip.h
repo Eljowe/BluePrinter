@@ -31,6 +31,9 @@ namespace SoftClip
     // through unchanged.
     inline float shape (float x, float ceiling) noexcept
     {
+        if (! std::isfinite (x))
+            return 0.0f;
+
         if (! (ceiling > 0.0f))
             return x;
 
@@ -56,7 +59,8 @@ namespace SoftClip
 
             for (int i = 0; i < samples; ++i)
             {
-                const float x = data[i];
+                const float raw = data[i];
+                const float x = std::isfinite (raw) ? raw : 0.0f;
 
                 if (std::abs (x) > ceiling)
                     engaged = true;

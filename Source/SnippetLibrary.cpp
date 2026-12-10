@@ -164,6 +164,9 @@ bool SnippetLibrary::markSaved (int id, const juce::String& path)
         if (s->id == id)
         {
             s->savedPath = path;
+            // Saved into the library folder: the snippet is library-owned now
+            // and its external source (if any) is no longer protected.
+            s->isImported = false;
             return true;
         }
     }
@@ -241,7 +244,8 @@ bool SnippetLibrary::saveSnippetToFolder (const Snippet& snippet,
             return false;
         }
 
-        std::unique_ptr<juce::AudioFormatWriter> writer (wavFormat.createWriterFor (stream.release(),
+        auto* rawStream = stream.get();
+        std::unique_ptr<juce::AudioFormatWriter> writer (wavFormat.createWriterFor (rawStream,
                                                                                     snippet.sampleRate,
                                                                                     static_cast<unsigned int> (snippet.numChannels),
                                                                                     16,
@@ -252,6 +256,10 @@ bool SnippetLibrary::saveSnippetToFolder (const Snippet& snippet,
             outError = "Could not create WAV writer.";
             return false;
         }
+
+        // createWriterFor does not take the stream on failure, so hand
+        // ownership over only once the writer exists.
+        stream.release();
 
         if (! writer->writeFromAudioSampleBuffer (*snippet.audio, 0, snippet.audio->getNumSamples()))
         {
@@ -459,6 +467,11 @@ bool SnippetLibrary::persistMetadata (int id)
     if (snippet == nullptr || snippet->savedPath.isEmpty())
         return false;
 
+    // An imported snippet's savedPath points at an external file; writing a
+    // sidecar next to it would litter the user's source folder.
+    if (snippet->isImported)
+        return false;
+
     juce::File audioFile (snippet->savedPath);
     auto jsonFile = audioFile.getSiblingFile (audioFile.getFileNameWithoutExtension() + ".json");
     return writeMetadataFile (*snippet, jsonFile);
@@ -467,6 +480,11 @@ bool SnippetLibrary::persistMetadata (int id)
 bool SnippetLibrary::deleteSavedFiles (const Snippet& snippet)
 {
     if (snippet.savedPath.isEmpty())
+        return false;
+
+    // Never delete an imported snippet's source file or its sibling sidecar;
+    // the app does not own the external file.
+    if (snippet.isImported)
         return false;
 
     bool anyDeleted = false;
@@ -531,12 +549,26 @@ bool SnippetLibrary::writeMetadataFile (const Snippet& snippet, const juce::File
         meta->setProperty ("melody", melodyVar);
     }
 
-    jsonFile.deleteFile();
-    juce::FileOutputStream stream (jsonFile);
-    if (! stream.openedOk())
-        return false;
-    juce::JSON::writeToStream (stream, juce::var (meta), true);
-    return true;
+    // Own the DynamicObject before any early return so it can't leak, then
+    // write to a temp file beside the sidecar and rename it into place, so a
+    // failed save can never delete the previous metadata or leave a
+    // truncated JSON behind.
+    juce::var metaVar (meta);
+
+    juce::TemporaryFile temp (jsonFile);
+    {
+        juce::FileOutputStream stream (temp.getFile());
+        if (stream.failedToOpen())
+            return false;
+
+        juce::JSON::writeToStream (stream, metaVar, true);
+        stream.flush();
+
+        if (! stream.getStatus().wasOk())
+            return false;
+    }
+
+    return temp.overwriteTargetFileWithTemporary();
 }
 
 std::vector<float> SnippetLibrary::computePeaks (const juce::AudioBuffer<float>& audio, int numBuckets)
@@ -622,8 +654,8 @@ bool SnippetLibrary::exportSnippetToFile (const Snippet& snippet,
     const int numChannels = juce::jmax (1, snippet.audio->getNumChannels());
     const double sampleRate = snippet.sampleRate > 0.0 ? snippet.sampleRate : 44100.0;
 
-    file.deleteFile();
-    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
+    juce::TemporaryFile temp (file);
+    std::unique_ptr<juce::FileOutputStream> stream (temp.getFile().createOutputStream());
     if (stream == nullptr)
     {
         outError = "Could not open file for writing: " + file.getFullPathName();
@@ -632,8 +664,9 @@ bool SnippetLibrary::exportSnippetToFile (const Snippet& snippet,
 
     // 16-bit PCM is valid for every lossless format we expose and matches
     // the library's own saves.
+    auto* rawStream = stream.get();
     std::unique_ptr<juce::AudioFormatWriter> writer (format->createWriterFor (
-        stream.release(),
+        rawStream,
         sampleRate,
         static_cast<unsigned int> (numChannels),
         16,
@@ -645,6 +678,10 @@ bool SnippetLibrary::exportSnippetToFile (const Snippet& snippet,
         outError = "Could not create a " + extension + " writer for these settings.";
         return false;
     }
+
+    // createWriterFor does not take the stream on failure, so hand
+    // ownership over only once the writer exists.
+    stream.release();
 
     bool wrote = false;
 
@@ -669,9 +706,9 @@ bool SnippetLibrary::exportSnippetToFile (const Snippet& snippet,
         return false;
     }
 
-    if (! file.existsAsFile())
+    if (! temp.overwriteTargetFileWithTemporary())
     {
-        outError = "The exported file was not created.";
+        outError = "Could not replace the export file: " + file.getFullPathName();
         return false;
     }
 
@@ -774,6 +811,7 @@ int SnippetLibrary::addFromReader (std::unique_ptr<juce::AudioFormatReader> read
     {
         const std::lock_guard<std::mutex> lock (mutex);
         snippet->savedPath = sourceKey;
+        snippet->isImported = true;
     }
 
     return snippet->id;

@@ -18,7 +18,7 @@ before running.
 ### Windows 10/11
 
 ```
-BluePrinterSetup-1.1.0.exe
+BluePrinterSetup-1.2.0.exe
 ```
 
 Run the installer — it needs admin rights once (SmartScreen may warn
@@ -39,14 +39,14 @@ Uninstalling via Settings → Apps → Installed apps → BluePrinter removes th
 program files and shortcuts but **keeps your settings and snippet library**.
 
 ```powershell
-Get-FileHash .\BluePrinterSetup-1.1.0.exe -Algorithm SHA256
+Get-FileHash .\BluePrinterSetup-1.2.0.exe -Algorithm SHA256
 # compare against SHA256SUMS.txt
 ```
 
 ### macOS 11+ (universal, unsigned)
 
 ```
-BluePrinter-1.1.0.dmg
+BluePrinter-1.2.0.dmg
 ```
 
 The v1 macOS build is **not notarized** (ADR-0006), so Gatekeeper warns the
@@ -60,10 +60,10 @@ this. AUs may need a one-time validation on your DAW's first plugin scan.
 ### Linux (Ubuntu 22.04+)
 
 ```
-BluePrinter-1.1.0.deb
+BluePrinter-1.2.0.deb
 ```
 
-`sudo apt install ./BluePrinter-1.1.0.deb` installs the standalone, the VST3
+`sudo apt install ./BluePrinter-1.2.0.deb` installs the standalone, the VST3
 bundle and a desktop entry, and pulls in **WebKitGTK 4.1**
 (`libwebkit2gtk-4.1-0`) as a runtime dependency. The third-party VST3
 amp-sim ecosystem on Linux is limited, so the standalone and whatever VST3s

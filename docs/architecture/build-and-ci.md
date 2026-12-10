@@ -37,7 +37,7 @@ See `.vscode/tasks.json` for 11 pre-configured tasks:
 - Install VST3 to Program Files (elevated — UAC copy of the built bundle; script:
   `cmake/install-vst3.ps1`)
 - Build Installer (Inno Setup — compiles `installer/BluePrinter.iss` into
-  `build/installer/BluePrinterSetup-1.1.0.exe`; requires Inno Setup 6.3+, installed via `winget install JRSoftware.InnoSetup`)
+  `build/installer/BluePrinterSetup-1.2.0.exe`; requires Inno Setup 6.3+, installed via `winget install JRSoftware.InnoSetup`)
 - Build Release Bundle (script: `installer/build-release.ps1` — builds WebUI + Release targets,
   compiles the installer with the version parsed from CMakeLists.txt passed as `/DMyAppVersion`,
   then assembles `build/release/BluePrinter-<version>/` containing the installer, LICENSE, README.md

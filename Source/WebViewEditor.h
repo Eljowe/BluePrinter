@@ -48,8 +48,8 @@ public:
     // interface to fill the window (see UiScale.jsx). Limits allow 0.7x-2x.
     static constexpr int designWidth  = 960;
     static constexpr int designHeight = 700;
-    static constexpr int minDesignWidth  = 672;   // 0.7x
-    static constexpr int minDesignHeight = 490;   // 0.7x
+    static constexpr int minDesignWidth  = 576;   // 0.6x
+    static constexpr int minDesignHeight = 420;   // 0.6x
     static constexpr int maxDesignWidth  = 1920;  // 2x
     static constexpr int maxDesignHeight = 1400;  // 2x
     static constexpr double designAspect = static_cast<double> (designWidth)
@@ -142,7 +142,22 @@ public:
     // Song builder (0065): { song } upserts a planning document, { id }
     // deletes one. The song array rides the snippets payload as `songs`.
     static constexpr const char* frontendSaveSongEvent         = "frontendSaveSong";
+    static constexpr const char* frontendSaveSongNowEvent      = "frontendSaveSongNow";
     static constexpr const char* frontendDeleteSongEvent       = "frontendDeleteSong";
+    // Song v2 (0068): { songId, sectionId } records a fixed-length section
+    // take into the song folder; stop/cancel end it. Take/section actions are
+    // explicit so a document save can never delete audio.
+    static constexpr const char* frontendStartSongCaptureEvent = "frontendStartSongCapture";
+    static constexpr const char* frontendStopSongCaptureEvent  = "frontendStopSongCapture";
+    static constexpr const char* frontendCancelSongCaptureEvent= "frontendCancelSongCapture";
+    static constexpr const char* frontendSetSongTakeActiveEvent= "frontendSetSongTakeActive";
+    static constexpr const char* frontendDeleteSongTakeEvent   = "frontendDeleteSongTake";
+    static constexpr const char* frontendImportSongTakeEvent   = "frontendImportSongTake";
+    static constexpr const char* frontendDeleteSongSectionEvent= "frontendDeleteSongSection";
+    static constexpr const char* frontendPlaySongEvent         = "frontendPlaySong";
+    static constexpr const char* frontendStopSongEvent         = "frontendStopSong";
+    static constexpr const char* frontendExportSongEvent       = "frontendExportSong";
+    static constexpr const char* frontendOpenSongFolderEvent   = "frontendOpenSongFolder";
     static constexpr const char* frontendSetMetronomeEvent     = "frontendSetMetronome";
     static constexpr const char* frontendSetBpmEvent           = "frontendSetBpm";
     // { t } — a tap at a monotonic JS timestamp (ms). The backend averages
@@ -255,6 +270,7 @@ public:
     void handleImportAudio();
     void handleImportAudioData(const juce::var& data);
     void handleSaveLoop();
+    void handleExportSong(const juce::String& songId);
     void handleRevealSnippet(const juce::var& data);
     void handleChooseLibraryFolder();
     void handleOpenLibraryFolder();
@@ -309,7 +325,8 @@ public:
     // their plugin's current slot index. Called after a reorder so
     // windows that survived the move stay attached to the right slot
     // (the underlying plugin instance is unchanged — only the index
-    // shifted). Matches by slot path.
+    // shifted). Matches by the stored plugin pointer, and the window's
+    // close callback resolves its current key at close time.
     void rekeyVst3EditorWindows();
     void scanVst3Folder (const juce::File& folder);
     void scanDefaultVst3Folder();
@@ -370,7 +387,6 @@ private:
     juce::Point<int> preMaximiseWindowPosition;
     bool applyingWindowLayout = false;
 
-    BluePrinterWebViewComponent webView;
     juce::Label fallbackLabel;
 
     // Native startup splash. The WebView stays hidden until its page has
@@ -380,10 +396,24 @@ private:
     // label path never shows the splash.
     void revealWebView();
     void drawStartupSplash (juce::Graphics&);
+    void enterSplashWindowMode();
+    void exitSplashWindowMode();
     bool webViewRequested = false;
     bool webViewRevealed  = false;
     int64_t webViewRevealDeadline = 0;
     float splashPhase = 0.0f;
+
+    // Standalone borderless startup splash popup: while booting / restoring
+    // plugins in standalone mode, temporarily hide the OS title bar and shrink
+    // the window to the 500x236 boot plate, then expand back to the saved
+    // workstation size with native chrome once ready.
+    bool splashWindowArmed = false;
+    bool splashWindowMode  = false;
+    bool savedUsingNativeTitleBar = true;
+    int savedTitleBarHeight = 26;
+    int splashRestoreWidth  = designWidth;
+    int splashRestoreHeight = designHeight;
+    int64_t splashWindowMinExitMs = 0;
 
     // Per-slot native VST3 editor windows, keyed by chain id and then
     // by slot index. The unique_ptr owns the DialogWindow, which in
@@ -446,6 +476,13 @@ private:
     // callback that fires after the destructor returns is a no-op.
     std::shared_ptr<int> aliveToken = std::make_shared<int> (0);
     std::atomic<bool> disposed { false };
+
+    // Declared last on purpose: members are destroyed in reverse declaration
+    // order, so this component (and its listeners, which capture raw `owner`
+    // pointers) is torn down first, while everything it can still reach —
+    // editor windows, the active FileChooser, the scan state and the alive
+    // token — is still alive.
+    BluePrinterWebViewComponent webView;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BluePrinterWebViewEditor)
 };

@@ -19,6 +19,7 @@ env:
   JUCE_VERSION: "8.0.14"
   # Matches the version JUCE 8.0.14's FindWebView2.cmake suggests.
   WEBVIEW2_VERSION: "1.0.3485.44"
+  PLUGINVAL_VERSION: "v1.0.3"
 
 jobs:
   build:
@@ -123,11 +124,31 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
 
+      - name: Validate VST3 (pluginval)
+        shell: pwsh
+        run: |
+          $pvDir = "${{ runner.temp }}\pluginval"
+          New-Item -ItemType Directory -Force -Path $pvDir | Out-Null
+          $zip = "$pvDir\pluginval_Windows.zip"
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/${{ env.PLUGINVAL_VERSION }}/pluginval_Windows.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $pvDir -Force
+          & "$pvDir\pluginval.exe" --strictness-level 5 --skip-gui-tests --timeout-ms 60000 `
+            --validate "build/BluePrinter_artefacts/Release/VST3/BluePrinter.vst3"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Build Windows installer (Inno Setup)
+        shell: pwsh
+        run: |
+          $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { $iscc = "iscc" }
+          & $iscc installer\BluePrinter.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Upload standalone
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: BluePrinter-Standalone
-          path: build/BluePrinter_artefacts/Release/Standalone/BluePrinter.exe
+          path: build/BluePrinter_artefacts/Release/Standalone/
           if-no-files-found: error
 
       - name: Upload VST3
@@ -136,6 +157,22 @@ jobs:
           name: BluePrinter-VST3
           path: build/BluePrinter_artefacts/Release/VST3/BluePrinter.vst3
           if-no-files-found: error
+
+      - name: Upload Windows installer
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BluePrinter-Windows-Installer
+          path: build/installer/BluePrinterSetup-*.exe
+          if-no-files-found: error
+
+      - name: Upload Windows crash symbols (PDB + MAP)
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: BluePrinter-Windows-Symbols
+          path: |
+            build/BluePrinter_artefacts/Release/**/*.pdb
+            build/BluePrinter_artefacts/Release/**/*.map
+          if-no-files-found: warn
 
   # ============================================================================
   # Cross-platform builds (ADR-0006 / ticket 0042). These mirror the Windows
@@ -193,6 +230,28 @@ jobs:
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
 
+      - name: Validate VST3 (pluginval)
+        run: |
+          mkdir -p "${{ runner.temp }}/pluginval"
+          curl -fsSL "https://github.com/Tracktion/pluginval/releases/download/${{ env.PLUGINVAL_VERSION }}/pluginval_macOS.zip" \
+            -o "${{ runner.temp }}/pluginval/pluginval_macOS.zip"
+          unzip -q -o "${{ runner.temp }}/pluginval/pluginval_macOS.zip" -d "${{ runner.temp }}/pluginval"
+          "${{ runner.temp }}/pluginval/pluginval.app/Contents/MacOS/pluginval" \
+            --strictness-level 5 --skip-gui-tests --timeout-ms 60000 \
+            --validate "build/BluePrinter_artefacts/Release/VST3/BluePrinter.vst3"
+
+      - name: Validate AU (auval)
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          rm -rf "$HOME/Library/Audio/Plug-Ins/Components/BluePrinter.component"
+          cp -R "build/BluePrinter_artefacts/Release/AU/BluePrinter.component" \
+            "$HOME/Library/Audio/Plug-Ins/Components/"
+          killall -9 AudioComponentRegistrar 2>/dev/null || true
+          au_type="$(auval -a | awk '/BlPt.*Rtrk/ { print $1; exit }')"
+          au_type="${au_type:-aumf}"
+          echo "Validating AU: $au_type BlPt Rtrk"
+          auval -v "$au_type" BlPt Rtrk
+
       # Package the unsigned .dmg (ticket 0044) so the release script is
       # machine-checked on every push, and upload it as an artifact.
       - name: Package (unsigned .dmg)
@@ -237,7 +296,7 @@ jobs:
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
             libxinerama-dev libxrandr-dev libxrender-dev \
             libgtk-3-dev libwebkit2gtk-4.1-dev libglu1-mesa-dev mesa-common-dev \
-            librsvg2-bin
+            librsvg2-bin xvfb
 
       - name: Cache JUCE
         id: juce-cache
@@ -266,6 +325,17 @@ jobs:
 
       - name: Run tests
         run: ctest --test-dir build --output-on-failure
+
+      - name: Validate VST3 (pluginval)
+        run: |
+          mkdir -p "${{ runner.temp }}/pluginval"
+          curl -fsSL "https://github.com/Tracktion/pluginval/releases/download/${{ env.PLUGINVAL_VERSION }}/pluginval_Linux.zip" \
+            -o "${{ runner.temp }}/pluginval/pluginval_Linux.zip"
+          unzip -q -o "${{ runner.temp }}/pluginval/pluginval_Linux.zip" -d "${{ runner.temp }}/pluginval"
+          chmod +x "${{ runner.temp }}/pluginval/pluginval"
+          xvfb-run -a "${{ runner.temp }}/pluginval/pluginval" \
+            --strictness-level 5 --skip-gui-tests --timeout-ms 60000 \
+            --validate "build/BluePrinter_artefacts/Release/VST3/BluePrinter.vst3"
 
       # Package the .deb + AppImage (ticket 0045) so the release script is
       # machine-checked on every push, and upload them as artifacts.
@@ -298,7 +368,6 @@ jobs:
     name: Tests (Linux, ASan+UBSan)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    continue-on-error: true
 
     steps:
       - name: Checkout BluePrinter
@@ -312,7 +381,7 @@ jobs:
             libx11-dev libxcomposite-dev libxcursor-dev libxext-dev \
             libxinerama-dev libxrandr-dev libxrender-dev \
             libgtk-3-dev libwebkit2gtk-4.1-dev libglu1-mesa-dev mesa-common-dev \
-            librsvg2-bin
+            librsvg2-bin xvfb
 
       - name: Cache JUCE
         id: juce-cache

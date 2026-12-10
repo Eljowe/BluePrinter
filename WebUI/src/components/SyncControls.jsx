@@ -286,9 +286,7 @@ export function SyncControls({
         ) : null}
       </div>
 
-      <span className="sync-divider" aria-hidden="true" />
-
-      <div className="sync-group" role="group" aria-label="MIDI clock">
+      <div className="sync-group sync-group--midi" role="group" aria-label="MIDI clock">
         <button
           type="button"
           className={`sync-toggle ${midiClockEnabled ? "is-live" : ""}`}
@@ -336,9 +334,7 @@ export function SyncControls({
         </label>
       </div>
 
-      <span className="sync-divider" aria-hidden="true" />
-
-      <div className="sync-group" role="group" aria-label="Stems">
+      <div className="sync-group sync-group--stems" role="group" aria-label="Stems">
         <button
           type="button"
           className={`sync-toggle ${captureStemsEnabled ? "is-on" : ""}`}

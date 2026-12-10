@@ -105,7 +105,22 @@ export const FRONTEND_EVENTS = {
   // chords, one linked recording per section); { id } deletes one. The song
   // array rides the existing snippets payload as `songs`.
   saveSong: "frontendSaveSong",
+  saveSongNow: "frontendSaveSongNow",
   deleteSong: "frontendDeleteSong",
+  // Song v2 (0068): recording writes into the song folder (no library
+  // snippet); take/section actions are explicit so no document save can
+  // delete audio. The songs array rides the snippets payload.
+  startSongCapture: "frontendStartSongCapture",
+  stopSongCapture: "frontendStopSongCapture",
+  cancelSongCapture: "frontendCancelSongCapture",
+  setSongTakeActive: "frontendSetSongTakeActive",
+  deleteSongTake: "frontendDeleteSongTake",
+  importSongTake: "frontendImportSongTake",
+  deleteSongSection: "frontendDeleteSongSection",
+  playSong: "frontendPlaySong",
+  stopSong: "frontendStopSong",
+  exportSong: "frontendExportSong",
+  openSongFolder: "frontendOpenSongFolder",
   setMetronome: "frontendSetMetronome",
   setBpm: "frontendSetBpm",
   // { t } — a tap at a monotonic timestamp (ms) for tap tempo. The backend

@@ -76,9 +76,17 @@ public:
     bool    canUndoOverdub() const; // Message thread.
 
     //==========================================================================
-    // Arming (message thread, except beginFresh/beginOverdub which the
-    // processor may call from processBlock with the record lock held).
+    // Arming. The processor stages the shared record buffer on the message
+    // thread under recordLock (stageFresh / stageOverdub), then the audio
+    // thread only flips atomics via arm*Staged at the count-in boundary, so
+    // processBlock never clears or copies the buffer. beginFresh / beginOverdub
+    // remain convenience wrappers (stage + arm) for the tests and any caller
+    // that already has the lock.
     void    armCountIn();
+    void    stageFresh (juce::AudioBuffer<float>& buffer);    // message thread, under the caller's recordLock
+    void    armFreshStaged();                                 // audio-thread safe (atomics only)
+    bool    stageOverdub (juce::AudioBuffer<float>& buffer);  // message thread, under the caller's recordLock
+    void    armOverdubStaged();                               // audio-thread safe (atomics only)
     void    beginFresh (juce::AudioBuffer<float>& buffer);
     void    beginOverdub (juce::AudioBuffer<float>& buffer);
     void    endCountIn() { preRollActive.store (false, std::memory_order_release); }
@@ -213,4 +221,7 @@ private:
     std::atomic<bool>    overdubPending      { false };
     std::atomic<bool>    overdubCapture      { false };
     std::atomic<int64_t> overdubPlayPos      { 0 };
+    // Selected-take length staged by stageOverdub (message thread) for
+    // armOverdubStaged to publish as the capture write cursor (audio thread).
+    std::atomic<int64_t> stagedOverdubLength { 0 };
 };

@@ -611,11 +611,7 @@ export function SnippetList({
         snippets.length === 0 ? (
           <div className="snippet-empty snippet-empty--first-run">
             <p className="snippet-empty-title">No takes yet</p>
-            <ol className="snippet-empty-steps">
-              <li><strong>Record</strong> — hit the record button, play something, then stop.</li>
-              <li><strong>Review</strong> — replay the pending take and keep the good one.</li>
-              <li><strong>Save</strong> — send it here with a name and notes.</li>
-            </ol>
+            <p className="snippet-empty-copy">Record a take, review it, then save it here.</p>
             {folder ? (
               <p className="snippet-empty-note">Saved takes land in your library folder.</p>
             ) : (

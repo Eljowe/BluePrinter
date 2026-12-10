@@ -9,17 +9,19 @@ import { IconX } from "./icons";
 // each stage is doing. The click and MIDI clock toggles live in the sync
 // strip beside the recording tabs (SyncControls.jsx), so the header stays
 // a clean row of knobs + meters.
-function MeterChannel({ label, level, peak, clipped, onResetClip }) {
+//
+// Compact console pattern: each knob is a 30px dial (its own value/label
+// hidden by CSS) with a stacked label / value / hairline meter readout beside
+// it, so the whole strip fits one line in the DAW top bar.
+function ConsoleReadout({ label, value, unit, decimals = 1, meter, blank = false }) {
   return (
-    <div className="monitor-meter">
-      <LevelMeter
-        label={`${label} level`}
-        level={level}
-        peak={peak}
-        clipped={clipped}
-        onResetClip={onResetClip}
-      />
-      <span className="monitor-meter-label">{label}</span>
+    <div className="console-readout">
+      <span className="console-label">{label}</span>
+      <span className={`console-value ${blank ? "is-blank" : ""}`} aria-hidden={blank || undefined}>
+        {blank ? "\u00a0" : Number(value).toFixed(decimals)}
+        {!blank && unit ? <i>{unit}</i> : null}
+      </span>
+      {meter ?? <span className="console-meter-spacer" aria-hidden="true" />}
     </div>
   );
 }
@@ -121,9 +123,10 @@ export function HeaderControls({
   };
 
   return (
-    <div className="header-knobs">
-      <div className="tempo-cell">
+    <div className="console-monitor">
+      <div className="console-cell console-cell--tempo">
         <Knob
+          className="console-knob"
           label="BPM"
           min={40}
           max={240}
@@ -131,11 +134,13 @@ export function HeaderControls({
           onChange={onBpmChange}
           step="1"
           decimals={0}
+          disableWheel
           title="Tempo — shared by the take recorder, the looper and the MIDI clock"
         />
+        <ConsoleReadout label="BPM" value={bpm} decimals={0} meter={false} />
         <button
           type="button"
-          className="tap-btn"
+          className="tap-btn console-tap"
           aria-label="Tap tempo"
           disabled={captureLive}
           onPointerDown={(event) => { if (event.button === 0) handleTap(); }}
@@ -151,8 +156,9 @@ export function HeaderControls({
             : null}
         </button>
       </div>
-      <div className="monitor-cell">
+      <div className="console-cell">
         <Knob
+          className="console-knob"
           label="Input"
           min={-12}
           max={24}
@@ -161,34 +167,54 @@ export function HeaderControls({
           step="0.5"
           decimals={1}
           unit="dB"
+          disableWheel
           title="Input trim (record level) — sets what goes into the chains and the capture"
         />
-        <MeterChannel
+        <ConsoleReadout
           label="IN"
-          level={transport?.inputLevel}
-          peak={transport?.inputPeak}
-          clipped={transport?.inputClipped}
-          onResetClip={resetClip("input")}
+          value={input}
+          unit="dB"
+          meter={(
+            <LevelMeter
+              className="console-meter"
+              label="IN level"
+              level={transport?.inputLevel}
+              peak={transport?.inputPeak}
+              clipped={transport?.inputClipped}
+              onResetClip={resetClip("input")}
+            />
+          )}
         />
       </div>
-      <div className="monitor-cell monitor-cell--meter-only">
-        <span
-          className={`monitor-lamp ${captureLive ? "is-on" : ""}`}
-          title="Lights while a take or loop capture is printing to the REC bus"
-        >
-          <span className="monitor-lamp-dot" aria-hidden="true" />
-          Capture
-        </span>
-        <MeterChannel
-          label="REC"
-          level={transport?.recordLevel}
-          peak={transport?.recordPeak}
-          clipped={transport?.recordClipped}
-          onResetClip={resetClip("record")}
+      <div className="console-cell console-cell--meter">
+        <ConsoleReadout
+          label={(
+            <>
+              <span
+                className={`console-lamp ${captureLive ? "is-on" : ""}`}
+                aria-hidden="true"
+                title="Lights while a take or loop capture is printing to the REC bus"
+              />
+              Capture
+            </>
+          )}
+          value={0}
+          blank
+          meter={(
+            <LevelMeter
+              className="console-meter"
+              label="REC level"
+              level={transport?.recordLevel}
+              peak={transport?.recordPeak}
+              clipped={transport?.recordClipped}
+              onResetClip={resetClip("record")}
+            />
+          )}
         />
       </div>
-      <div className="monitor-cell">
+      <div className="console-cell">
         <Knob
+          className="console-knob"
           label="Output"
           min={-60}
           max={12}
@@ -197,17 +223,26 @@ export function HeaderControls({
           step="0.5"
           decimals={1}
           unit="dB"
+          disableWheel
           title="Master monitor output — changes what you hear, never what is recorded"
         />
-        <MeterChannel
+        <ConsoleReadout
           label="OUT"
-          level={transport?.outputLevel}
-          peak={transport?.outputPeak}
-          clipped={transport?.outputClipped}
-          onResetClip={resetClip("output")}
+          value={output}
+          unit="dB"
+          meter={(
+            <LevelMeter
+              className="console-meter"
+              label="OUT level"
+              level={transport?.outputLevel}
+              peak={transport?.outputPeak}
+              clipped={transport?.outputClipped}
+              onResetClip={resetClip("output")}
+            />
+          )}
         />
       </div>
-      <div className="monitor-cell monitor-cell--guard">
+      <div className="console-cell console-cell--guard">
         {/* Guard toggles the soft clip; the caret only discloses the ceiling. */}
         <div className="monitor-guard-row">
           <button
@@ -245,17 +280,22 @@ export function HeaderControls({
           />
         ) : null}
       </div>
-      <Knob
-        label="Dry"
-        min={-60}
-        max={0}
-        value={dryLevel}
-        onChange={onDryLevelChange}
-        step="0.5"
-        decimals={1}
-        unit="dB"
-        title="Direct dry pass-through — scales the raw input in the monitor and the capture. Turn it down to hear and record only the chains"
-      />
+      <div className="console-cell">
+        <Knob
+          className="console-knob"
+          label="Dry"
+          min={-60}
+          max={0}
+          value={dryLevel}
+          onChange={onDryLevelChange}
+          step="0.5"
+          decimals={1}
+          unit="dB"
+          disableWheel
+          title="Direct dry pass-through — scales the raw input in the monitor and the capture. Turn it down to hear and record only the chains"
+        />
+        <ConsoleReadout label="DRY" value={dryLevel} unit="dB" meter={false} />
+      </div>
     </div>
   );
 }

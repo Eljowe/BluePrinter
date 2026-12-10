@@ -36,10 +36,11 @@ void MidiClockOutput::run()
 {
     while (! threadShouldExit())
     {
-        // Every send*() notifies this thread, so a 20 ms idle wait costs no
-        // latency; it only bounds how long a missed wake-up could sit.
+        // Drain all queued events; poll every 1 ms when idle so send*() on the
+        // audio thread never calls notify() (which acquires a mutex in JUCE's
+        // WaitableEvent on macOS/Linux and makes a kernel syscall on Windows).
         if (! drainOnce())
-            wait (20);
+            wait (1);
     }
 }
 
@@ -197,20 +198,18 @@ void MidiClockOutput::close()
 
 void MidiClockOutput::sendStart()
 {
-    // Audio-thread safe: queue only; the sender thread delivers it.
+    // Audio-thread safe: lock-free queue push only (no notify/syscall/mutex);
+    // the sender thread polls every 1 ms.
     queue.pushTransport (toEvent (juce::MidiMessage::midiStart()));
-    notify();
 }
 
 void MidiClockOutput::sendStop()
 {
     queue.pushTransport (toEvent (juce::MidiMessage::midiStop()));
-    notify();
 }
 
 void MidiClockOutput::sendClock()
 {
     // A full queue drops the pulse rather than blocking the audio thread.
     queue.push (toEvent (juce::MidiMessage::midiClock()));
-    notify();
 }

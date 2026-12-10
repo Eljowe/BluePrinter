@@ -8,3 +8,7 @@ WebUI/dist/
 # Compiled objects that can end up in the repo root (e.g. scripts/pdbmap.cpp
 # built next to it). Never source.
 *.obj
+
+# Editor/tool scratch backups (e.g. opencode.json.openchamber.backup).
+*.backup
+*.bak

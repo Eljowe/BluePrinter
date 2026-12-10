@@ -304,3 +304,83 @@ BP_TEST (SnippetImport_fileAndStreamWithDuplicateDetection)
     dir.deleteRecursively();
 }
 
+
+
+BP_TEST (SnippetImport_marksImportedSnippets)
+{
+    const auto dir = makeTempDir ("import-marks");
+
+    SnippetLibrary library;
+    auto source = library.addSnippet (makeBuffer (1, 500, 0.4f), 44100.0, "source");
+    BP_CHECK (source != nullptr);
+    BP_CHECK (! source->isImported);
+
+    juce::String error;
+    auto wav = dir.getChildFile ("source.wav");
+    BP_CHECK (SnippetLibrary::exportSnippetToFile (*source, wav, false, error));
+
+    const int importedId = library.importAudioFile (wav, error);
+    BP_CHECK (importedId >= 0);
+    BP_CHECK (error.isEmpty());
+
+    auto imported = library.findById (importedId);
+    BP_CHECK (imported != nullptr);
+    BP_CHECK (imported->isImported);
+    // The original library snippet was never imported, so it stays unflagged.
+    BP_CHECK (! source->isImported);
+
+    dir.deleteRecursively();
+}
+
+BP_TEST (SnippetImport_deleteSavedFilesLeavesExternalSourceIntact)
+{
+    const auto dir = makeTempDir ("import-delete");
+
+    SnippetLibrary library;
+    auto source = library.addSnippet (makeBuffer (1, 500, 0.4f), 44100.0, "source");
+    BP_CHECK (source != nullptr);
+
+    juce::String error;
+    auto wav = dir.getChildFile ("source.wav");
+    BP_CHECK (SnippetLibrary::exportSnippetToFile (*source, wav, false, error));
+
+    const int importedId = library.importAudioFile (wav, error);
+    BP_CHECK (importedId >= 0);
+
+    auto imported = library.findById (importedId);
+    BP_CHECK (imported != nullptr);
+
+    // deleteSavedFiles must refuse to touch an external source file.
+    BP_CHECK (! SnippetLibrary::deleteSavedFiles (*imported));
+    BP_CHECK (wav.existsAsFile());
+
+    dir.deleteRecursively();
+}
+
+BP_TEST (SnippetImport_persistMetadataDoesNotWriteSidecarBesideExternalSource)
+{
+    const auto dir = makeTempDir ("import-sidecar");
+
+    SnippetLibrary library;
+    auto source = library.addSnippet (makeBuffer (1, 500, 0.4f), 44100.0, "source");
+    BP_CHECK (source != nullptr);
+
+    juce::String error;
+    auto wav = dir.getChildFile ("source.wav");
+    BP_CHECK (SnippetLibrary::exportSnippetToFile (*source, wav, false, error));
+
+    const int importedId = library.importAudioFile (wav, error);
+    BP_CHECK (importedId >= 0);
+
+    auto imported = library.findById (importedId);
+    BP_CHECK (imported != nullptr);
+
+    auto jsonFile = wav.getSiblingFile (wav.getFileNameWithoutExtension() + ".json");
+    BP_CHECK (! jsonFile.existsAsFile());
+
+    // persistMetadata must not write a sidecar beside the external source.
+    BP_CHECK (! library.persistMetadata (importedId));
+    BP_CHECK (! jsonFile.existsAsFile());
+
+    dir.deleteRecursively();
+}

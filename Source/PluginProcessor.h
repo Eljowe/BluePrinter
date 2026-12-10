@@ -25,6 +25,8 @@
 #include "StemCapture.h"
 #include "SetlistStore.h"
 #include "SongStore.h"
+#include "SongAudioStore.h"
+#include "SongCapture.h"
 #include "RestoreSelfHeal.h"
 #include "ChainStatePersistence.h"
 #include "DelayCompensation.h"
@@ -555,6 +557,12 @@ public:
     juce::StringArray getAvailableMidiOutputDevices() const;
 
     juce::String getLastSaveError() const;
+    // A successful (or newly started) user action clears the sticky error so
+    // the library/song row no longer shows an old failure.
+    void clearLastSaveError();
+    // One-shot informational message for the editor's toast (the Song tab's
+    // short/failed captures). Consumed by the 30 Hz editor timer.
+    juce::String consumeSongNotice();
 
     // User-editable tag names for the snippet colours, persisted in the
     // properties file (`tagNames`, a JSON object keyed by colour key).
@@ -583,7 +591,55 @@ public:
     // Message thread only.
     std::vector<Song> getSongs() const;
     bool saveSong (const Song& song);
+    // Force any pending document write now (the frontend Save button; the
+    // normal path is the 500 ms debounce + take-commit flush).
+    void saveSongNow();
     bool deleteSong (const juce::String& id);
+
+    // --- Song v2 (0068) -----------------------------------------------------
+    // The song owns its takes. Recording a section writes a 24-bit WAV into
+    // the song folder; the document gains a take and makes it active. No
+    // library snippet is created. Message thread only unless noted.
+    void startSongCapture (const juce::String& songId, const juce::String& sectionId);
+    void stopSongCapture();
+    void cancelSongCapture();
+    bool isSongCapturing() const { return songCapture.isActive(); }
+    bool isSongCapturePreRoll() const { return songCapture.isPreRollActive(); }
+    int  getSongCaptureBar() const;
+    int  getSongCaptureCountInBeat() const;
+    juce::String getSongCaptureSongId() const { return songCaptureSongId; }
+    juce::String getSongCaptureSectionId() const { return songCaptureSectionId; }
+
+    bool setSongTakeActive (const juce::String& songId, const juce::String& sectionId,
+                            const juce::String& takeId);
+    bool deleteSongTake (const juce::String& songId, const juce::String& sectionId,
+                         const juce::String& takeId);
+    bool importSongTake (const juce::String& songId, const juce::String& sectionId,
+                         int snippetId);
+    // Removes the section and its take files (moves them under the song's
+    // trash folder for the session). Document edits that only change text or
+    // order must go through saveSong instead.
+    bool deleteSongSection (const juce::String& songId, const juce::String& sectionId);
+
+    // Fixed-grid playback of the active takes (monitor only, click on top).
+    // `fromSectionIndex` < 0 means the top. The whole arrangement is rendered
+    // to one buffer on the message thread; a song over the 256 MB budget is
+    // refused with outError.
+    bool setSongPlaying (bool enabled, const juce::String& songId,
+                         int fromSectionIndex = -1, bool loopSection = false,
+                         juce::String* outError = nullptr);
+    void stopSongPlayback();
+    bool isSongPlaying() const { return songPlaying.load (std::memory_order_acquire); }
+    int64_t getSongPosition() const { return songPlayPos.load (std::memory_order_acquire); }
+    int getSongSectionIndex() const { return songSectionIndex.load (std::memory_order_acquire); }
+    bool isSongLoopSection() const { return songLoopSection.load (std::memory_order_acquire); }
+
+    // Writes the pre-rendered song mix to a WAV (24-bit). The click is not
+    // included. Message thread only.
+    bool exportSongMixdown (const juce::String& songId, const juce::File& target,
+                            juce::String& outError);
+    juce::File getSongFolder (const juce::String& songId) const { return songAudio.getSongFolder (songId); }
+    int64_t getSongBytes (const juce::String& songId) const { return songAudio.getSongBytes (songId); }
 
     // Editor window size, persisted in the properties file so a resized
     // window is restored on the next launch (the JUCE standalone wrapper
@@ -713,6 +769,13 @@ public:
 
 private:
     void timerCallback();
+    // The full per-block body, split out so processBlock can run an oversized
+    // host block as sub-chunks of preparedBlockSize (see processBlock).
+    void processBlockChunk (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages);
+    // Signals detached analysis threads that the processor is being destroyed;
+    // their callAsync continuations check it before touching `this`. Shared so
+    // a worker that outlives the processor still owns a valid flag to read.
+    std::shared_ptr<std::atomic<bool>> aliveToken = std::make_shared<std::atomic<bool>> (true);
     void finalizeRecordingOnMessageThread();
     void beginActualRecording();
     void beginActualTakeOverdub();
@@ -760,6 +823,69 @@ private:
     void armSongPersist();
     void flushSongPersist();
     void pruneSongsAgainstLibrary();
+    // Song v2 audio (0068): the app-data project folder, the section capture
+    // and the pre-rendered monitor playback. Message-thread fields are only
+    // touched there; the audio thread reads the shared buffer through a
+    // try-lock snapshot.
+    SongAudioStore songAudio;
+    SongCapture    songCapture;
+    juce::String   songCaptureSongId;
+    juce::String   songCaptureSectionId;
+    int            songCaptureBars = 0;
+    int64_t        songCaptureTarget = 0;
+    void finaliseSongCapture (bool autoStopped);
+    void clearSongCaptureContext();
+
+    // Immutable song-playback run published to the audio thread. The mix,
+    // loop bounds and start position travel together so a restart can never
+    // pair an old buffer with new bounds or positions. `generation` identifies
+    // the run; processBlock only plays a snapshot whose generation matches the
+    // current run id and seeds its position from startSample on the first
+    // block of that run.
+    struct SongPlaybackSnapshot
+    {
+        std::shared_ptr<const juce::AudioBuffer<float>> audio;
+        int64_t startSample = 0;
+        int64_t loopStart = 0;
+        int64_t loopEnd = 0;
+        bool loopSection = false;
+        uint64_t generation = 0;
+    };
+
+    struct RetiredSongPlayback
+    {
+        std::shared_ptr<const SongPlaybackSnapshot> snapshot;
+        uint64_t deadlineGeneration = 0;
+    };
+
+    std::shared_ptr<const SongPlaybackSnapshot> songPlaybackSnapshot; // message thread, under songPlaybackLock
+    std::shared_ptr<const SongPlaybackSnapshot> blockSongPlayback;    // audio-thread snapshot
+    juce::CriticalSection songPlaybackLock;
+    // Snapshot generations are bumped only by a successful audio refill, so
+    // an old mix is released on the message thread only after the audio thread
+    // has dropped it (the same two-refill rule as retired chains).
+    std::vector<RetiredSongPlayback> retiredSongPlaybacks; // message thread only
+    std::atomic<uint64_t> songSnapshotGeneration { 0 };
+    std::atomic<uint64_t> songRunGeneration { 0 };         // current run id
+    uint64_t songPlaybackPublishedGeneration = 0;          // message thread only
+    uint64_t songNextRunGeneration = 1;                    // message thread only
+    uint64_t blockSongRunGeneration = 0;                   // audio-thread only
+
+    std::atomic<bool>    songPlaying     { false };
+    std::atomic<int64_t> songPlayPos     { 0 };
+    std::atomic<int>     songSectionIndex { -1 };
+    std::atomic<bool>    songLoopSection { false };
+    juce::String songPlaybackSongId;
+
+    // Publish a finished mix as the current run; the previous snapshot is
+    // released on the message thread (immediately when the audio thread never
+    // saw it, otherwise after the retired-snapshot grace refills).
+    void publishSongPlaybackSnapshot (std::shared_ptr<SongPlaybackSnapshot> next);
+    void collectRetiredSongPlaybacks (bool force = false);
+    bool buildSongMix (const Song& song, int fromSectionIndex,
+                       std::shared_ptr<const juce::AudioBuffer<float>>& outMix,
+                       int64_t& outStart, juce::String& outError);
+
     // Debounced per-snippet gain persist: the Gain knob emits on every
     // pointer move, so both the sidecar write and the (expensive) library
     // snapshot push are deferred to timerCallback. The in-memory value is
@@ -849,6 +975,13 @@ private:
     // audio thread never allocates (both are ensureSize'd in prepareToPlay
     // and filled with a bounded event/byte budget per block).
     juce::MidiBuffer chainMidiFiltered;
+    // Per-chunk MIDI buffers for the oversized-block sub-chunking path in
+    // processBlock: chunkMidiIn is the chunk-local input buffer (built per
+    // chunk on the chunk's own timeline), chunkMidiOut accumulates the
+    // reassembled output on the original timeline. ensureSize'd in
+    // prepareToPlay; the audio thread never allocates here in the common case.
+    juce::MidiBuffer chunkMidiIn;
+    juce::MidiBuffer chunkMidiOut;
     // Audio-thread snapshot of the chains for this block. Reused member so
     // no allocation happens in processBlock; the shared_ptrs keep a chain
     // alive after the message thread removed it.
@@ -966,6 +1099,12 @@ private:
     std::atomic<double>  tunerSampleRate     { 44100.0 };
     std::vector<float>   tunerRing;
     std::atomic<int64_t> tunerRingWrite      { 0 };
+    // Lock-free SPSC snapshot buffer handed from the audio thread to TunerWorker:
+    // the audio thread writes tunerSnapshot only while tunerSnapshotReady is false
+    // and then publishes true; TunerWorker copies it out and clears false. Prevents
+    // torn frames / UB data races at 96-192 kHz where >4096 samples arrive per tick.
+    std::vector<float>   tunerSnapshot;
+    std::atomic<bool>    tunerSnapshotReady  { false };
     class TunerWorker;
     std::unique_ptr<TunerWorker> tunerWorker;
     void startTunerWorker();
@@ -1030,6 +1169,30 @@ private:
     // The softer subdivision click (0050): tick pitch, fixed lower amplitude.
     std::shared_ptr<const std::vector<float>> subClickBuffer;
 
+    // The click waveforms are synthesized on the message thread
+    // (resynthesizeClicks) and read on the audio thread. The message thread
+    // swaps the live shared_ptrs under clickBufferLock; the audio thread keeps
+    // small snapshot copies (audio*) refreshed with tryEnter at the top of
+    // processBlockChunk (never blocking) and passes those to the metronome.
+    // Replaced buffers move into retiredClickBuffers on the message thread and
+    // are only released once audioBlockGeneration has advanced past their
+    // deadline (the same two-refill rule as the chain snapshots), so the audio
+    // thread can never drop the last reference to a click buffer.
+    juce::CriticalSection clickBufferLock;
+    std::shared_ptr<const std::vector<float>> audioClickBuffer;       // audio-thread snapshot
+    std::shared_ptr<const std::vector<float>> audioAccentClickBuffer; // audio-thread snapshot
+    std::shared_ptr<const std::vector<float>> audioSubClickBuffer;    // audio-thread snapshot
+    struct RetiredClickBuffers
+    {
+        std::shared_ptr<const std::vector<float>> tick;
+        std::shared_ptr<const std::vector<float>> accent;
+        std::shared_ptr<const std::vector<float>> sub;
+        uint64_t deadlineGeneration = 0;
+    };
+    std::vector<RetiredClickBuffers> retiredClickBuffers; // message thread only
+    std::atomic<uint64_t> audioBlockGeneration { 0 };
+    void collectRetiredClickBuffers (bool force = false);
+
     // Audio-thread metronome rendering: schedules beats and rings each
     // click out across the blocks it spans. The player owns only the
     // ringing state; the waveforms above are passed in per block.
@@ -1056,6 +1219,9 @@ private:
     // created at runtime (addChain) with the live device config before it is
     // published — see ChainStatePersistence::createChain.
     int currentBlockSize = 512;
+    // Block size the host last prepared with, used to sub-chunk an oversized
+    // host block in processBlock (never exceed the prepared scratch size).
+    int preparedBlockSize = 512;
 
     // MIDI clock output. Clock pulses (0xF8, 24 ppqn) are generated in
     // processBlock alongside the audible metronome. MIDI Start / Stop
@@ -1078,9 +1244,25 @@ private:
 
     void renderMidiClockInBlock (juce::MidiBuffer& midiMessages, int64_t metronomePos, int numSamples);
 
-    // Cached audio-thread copies. Updated under the library lock briefly,
-    // then held as shared_ptrs so playback can't dangle.
-    std::shared_ptr<const Snippet> playbackSnippet;
+    // Snippet playback source. The message thread resolves the snippet
+    // (library.findById) and publishes it under playbackLock; the audio
+    // thread keeps its own snapshot (audioPlaybackSnippet), refreshed with a
+    // try-lock so it never touches the library or blocks. Replaced snippets
+    // move into retiredPlaybackSnippets and are released on the message
+    // thread once audioBlockGeneration has advanced past their deadline (the
+    // same two-refill rule as the click buffers). The trim is published as an
+    // atomic, never read from the library's Snippet on the audio thread.
+    juce::CriticalSection playbackLock;
+    std::shared_ptr<const Snippet> playbackSnippet;      // message thread, under playbackLock
+    std::shared_ptr<const Snippet> audioPlaybackSnippet; // audio-thread snapshot
+    std::atomic<float> playbackGainDb { 0.0f };
+    struct RetiredPlaybackSnippet
+    {
+        std::shared_ptr<const Snippet> snippet;
+        uint64_t deadlineGeneration = 0;
+    };
+    std::vector<RetiredPlaybackSnippet> retiredPlaybackSnippets; // message thread only
+    void collectRetiredPlaybackSnippets();
 
     // Meter level/peak/clip state (input, record, output monitor, loop).
     Meter inputMeter;
@@ -1091,6 +1273,7 @@ private:
     juce::File libraryFolder;
     juce::CriticalSection libraryFolderLock;
     juce::String lastSaveError;
+    juce::String pendingSongNotice;
 
     // User-state persistence for the standalone build. Standalone
     // never has a host calling getStateInformation/setStateInformation

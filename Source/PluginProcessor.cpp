@@ -54,16 +54,13 @@ public:
     void run() override
     {
         std::vector<float> window (static_cast<size_t> (tunerWindowSize));
-        int64_t lastWrite = -1;
         int idleTicks = 0;
 
         while (! threadShouldExit())
         {
-            const auto write = owner.tunerRingWrite.load (std::memory_order_acquire);
-
-            if (write == lastWrite)
+            if (! owner.tunerSnapshotReady.load (std::memory_order_acquire))
             {
-                // The host stopped feeding the ring (playback stopped /
+                // The host stopped feeding snapshots (playback stopped /
                 // processBlock idle): after ~2 ticks report no pitch rather
                 // than republishing a stale reading.
                 if (++idleTicks >= 2)
@@ -76,23 +73,15 @@ public:
             }
 
             idleTicks = 0;
-            lastWrite = write;
+            if (owner.tunerSnapshot.size() == static_cast<size_t> (tunerWindowSize))
+                std::copy (owner.tunerSnapshot.begin(), owner.tunerSnapshot.end(), window.begin());
+            owner.tunerSnapshotReady.store (false, std::memory_order_release);
 
-            if (write >= tunerWindowSize && ! owner.tunerRing.empty())
-            {
-                for (int i = 0; i < tunerWindowSize; ++i)
-                {
-                    const auto idx = static_cast<size_t> (
-                        (write - tunerWindowSize + i) % owner.tunerRingSize);
-                    window[static_cast<size_t> (i)] = owner.tunerRing[idx];
-                }
-
-                const auto reading = Tuner::detectPitch (
-                    window.data(), tunerWindowSize,
-                    owner.tunerSampleRate.load (std::memory_order_acquire));
-                owner.tunerFrequency.store (reading.frequency, std::memory_order_release);
-                owner.tunerConfidence.store (reading.confidence, std::memory_order_release);
-            }
+            const auto reading = Tuner::detectPitch (
+                window.data(), tunerWindowSize,
+                owner.tunerSampleRate.load (std::memory_order_acquire));
+            owner.tunerFrequency.store (reading.frequency, std::memory_order_release);
+            owner.tunerConfidence.store (reading.confidence, std::memory_order_release);
 
             wait (30);
         }
@@ -566,7 +555,8 @@ BluePrinterAudioProcessor::BluePrinterAudioProcessor()
                 // Prepare the chain's PDC output line even before the device
                 // is prepared (maxDelaySamples is 0 then, so the line is a
                 // no-op until prepareToPlay reallocates it with the real cap).
-                chain.prepareOutputDelay (juce::jmax (1, getTotalNumInputChannels()),
+                chain.prepareOutputDelay (juce::jmax (1, juce::jmax (getTotalNumInputChannels(),
+                                                                     getTotalNumOutputChannels())),
                                           maxDelaySamples);
                 if (isDevicePrepared())
                     chain.prepareToPlay (currentSampleRate, currentBlockSize);
@@ -994,6 +984,58 @@ void BluePrinterAudioProcessor::collectRetiredChains (bool force)
         chain->collectRetiredSlots (force);
 }
 
+void BluePrinterAudioProcessor::publishSongPlaybackSnapshot (std::shared_ptr<SongPlaybackSnapshot> next)
+{
+    std::shared_ptr<const SongPlaybackSnapshot> previous;
+    uint64_t previousPublishedGeneration = 0;
+    {
+        const juce::ScopedLock sl (songPlaybackLock);
+        previous = std::move (songPlaybackSnapshot);
+        previousPublishedGeneration = songPlaybackPublishedGeneration;
+        songPlaybackSnapshot = std::move (next);
+        // Record the refill count this snapshot starts from (still under the
+        // lock, so a concurrent audio refill cannot slip between the two).
+        songPlaybackPublishedGeneration = songSnapshotGeneration.load (std::memory_order_acquire);
+    }
+
+    if (previous == nullptr)
+        return;
+
+    // The audio thread refills under the same lock and bumps the generation
+    // inside it. If it has not done so since that snapshot became current, it
+    // never copied it into blockSongPlayback, so the message thread can drop
+    // it right here. This keeps repeated Play/Stop on a paused device bounded
+    // (at most the current mix is retained).
+    if (songSnapshotGeneration.load (std::memory_order_acquire) == previousPublishedGeneration)
+        return;
+
+    RetiredSongPlayback retired;
+    retired.snapshot = std::move (previous);
+    retired.deadlineGeneration = songSnapshotGeneration.load (std::memory_order_acquire)
+                               + retireGraceRefills;
+    retiredSongPlaybacks.push_back (std::move (retired));
+}
+
+void BluePrinterAudioProcessor::collectRetiredSongPlaybacks (bool force)
+{
+    // Same generation discipline as retired chains: the first successful
+    // refill after retirement drops the snapshot from blockSongPlayback, the
+    // second confirms, and only then is the message-thread reference released
+    // (freeing the up-to-256 MB mix here, never in processBlock). `force` is
+    // only used where prepareToPlay/releaseResources cleared the snapshot with
+    // audio stopped.
+    if (retiredSongPlaybacks.empty())
+        return;
+
+    const auto generation = songSnapshotGeneration.load (std::memory_order_acquire);
+    retiredSongPlaybacks.erase (std::remove_if (retiredSongPlaybacks.begin(), retiredSongPlaybacks.end(),
+        [generation, force] (const RetiredSongPlayback& retired)
+        {
+            return force || generation >= retired.deadlineGeneration;
+        }),
+        retiredSongPlaybacks.end());
+}
+
 bool BluePrinterAudioProcessor::renameChain (const juce::String& chainId, const juce::String& name)
 {
     if (auto* chain = getChainById (chainId))
@@ -1095,6 +1137,10 @@ bool BluePrinterAudioProcessor::setChainMidiChannels (const juce::String& chainI
 
 BluePrinterAudioProcessor::~BluePrinterAudioProcessor()
 {
+    // Flag any in-flight detached analysis thread: its callAsync continuation
+    // checks this before touching `this` (callAsync runs on the message thread,
+    // the same thread as this destructor, so the check is race-free).
+    aliveToken->store (false, std::memory_order_release);
     stopTimer();
     // Stop the tuner worker before the members it reads are destroyed.
     stopTunerWorker();
@@ -1188,25 +1234,50 @@ void BluePrinterAudioProcessor::changeProgramName (int index, const juce::String
 //==============================================================================
 void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    // A device change invalidates any in-flight song capture/playback.
+    songCapture.cancel();
+    songPlaying.store (false, std::memory_order_release);
+    {
+        const juce::ScopedLock sl (songPlaybackLock);
+        songPlaybackSnapshot.reset();
+        blockSongPlayback.reset();
+    }
+    retiredSongPlaybacks.clear();
+    blockSongRunGeneration = 0;
+    songPlayPos.store (0, std::memory_order_release);
     // The real device configuration is now known; plugin loads from
     // here on eagerly prepare with the actual values (see
     // isDevicePrepared in the header).
     devicePrepared.store (true, std::memory_order_release);
 
-    const int channels = juce::jmax (1, getTotalNumInputChannels());
+    const int inChannels      = juce::jmax (1, getTotalNumInputChannels());
+    const int outChannels     = juce::jmax (1, getTotalNumOutputChannels());
+    const int scratchChannels = juce::jmax (inChannels, outChannels);
+    const int recordChannels  = juce::jmin (2, scratchChannels);
     const auto maxSamples = static_cast<int> (sampleRate * maxRecordingSeconds);
 
-    recordBuffer = std::make_unique<juce::AudioBuffer<float>> (channels, maxSamples);
+    recordBuffer = std::make_unique<juce::AudioBuffer<float>> (recordChannels, maxSamples);
     recordBuffer->clear();
     maxRecordSamples = maxSamples;
     takeRecorder.resetWritePos();
 
+    // Audio is stopped: drop the audio-thread playback snapshot and release
+    // any retired snippets (their deadlines are meaningless once the
+    // generation counter is reset below).
+    {
+        const juce::ScopedLock sl (playbackLock);
+        audioPlaybackSnippet.reset();
+        retiredPlaybackSnippets.clear();
+    }
+
     // Per-block scratch buffers for the chain routing — see the
-    // member comments. Sized to the input channel count like the old
-    // midiChainBuffer scratch.
-    chainInputBuffer.setSize (channels, samplesPerBlock, false, false, true);
-    chainScratchBuffer.setSize (channels, samplesPerBlock, false, false, true);
-    recordingMixBuffer.setSize (channels, samplesPerBlock, false, false, true);
+    // member comments. chainInputBuffer holds the pristine dry input,
+    // while chainScratchBuffer / recordingMixBuffer are sized to the
+    // wider of the input/output bus so an asymmetric layout (e.g.
+    // 1-in / 2-out) still processes and records stereo.
+    chainInputBuffer.setSize (inChannels, samplesPerBlock, false, false, true);
+    chainScratchBuffer.setSize (scratchChannels, samplesPerBlock, false, false, true);
+    recordingMixBuffer.setSize (scratchChannels, samplesPerBlock, false, false, true);
 
     // Audio-thread snapshot: reserved for the maximum chain count so the
     // per-block refill can never allocate. Clearing here also drops any
@@ -1235,6 +1306,8 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     // audio thread's bounded copy loop never reallocates.
     chainMidiScratch.ensureSize (static_cast<size_t> (maxChainMidiBytes));
     chainMidiFiltered.ensureSize (static_cast<size_t> (maxChainMidiBytes));
+    chunkMidiIn.ensureSize (2048);
+    chunkMidiOut.ensureSize (2048);
 
     // Tuner analysis window: a plain single-producer ring, preallocated so
     // the audio thread never allocates (0034). Stop the worker first in case
@@ -1242,6 +1315,8 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     const bool tunerWasOpen = tunerOpen.load (std::memory_order_acquire);
     stopTunerWorker();
     tunerRing.assign (static_cast<size_t> (tunerRingSize), 0.0f);
+    tunerSnapshot.assign (static_cast<size_t> (tunerWindowSize), 0.0f);
+    tunerSnapshotReady.store (false, std::memory_order_release);
     tunerRingWrite.store (0, std::memory_order_release);
     tunerSampleRate.store (sampleRate, std::memory_order_release);
     if (tunerWasOpen)
@@ -1249,6 +1324,7 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
 
     currentSampleRate = sampleRate;
     currentBlockSize  = samplesPerBlock;
+    preparedBlockSize = juce::jmax (1, samplesPerBlock);
     melodyPlayer.prepare (sampleRate);
     loopCrossfadeSamples = juce::jlimit (1, 256, static_cast<int> (sampleRate * 0.003));
 
@@ -1259,8 +1335,7 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
         for (auto& chain : chains)
         {
             chain->prepareToPlay (sampleRate, samplesPerBlock);
-            chain->prepareOutputDelay (juce::jmax (1, getTotalNumInputChannels()),
-                                       maxDelaySamples);
+            chain->prepareOutputDelay (scratchChannels, maxDelaySamples);
         }
     }
 
@@ -1283,11 +1358,32 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     // first few ms gives it the woodblock "tick" attack.
     resynthesizeClicks();
 
+    // Audio is stopped here: publish the fresh click buffers straight into the
+    // audio-thread snapshot and release any retired ones immediately.
+    {
+        const juce::ScopedLock sl (clickBufferLock);
+        audioClickBuffer       = clickBuffer;
+        audioAccentClickBuffer = accentClickBuffer;
+        audioSubClickBuffer    = subClickBuffer;
+    }
+    retiredClickBuffers.clear();
+    audioBlockGeneration.store (0, std::memory_order_release);
+
     startTimerHz (transportTimerHz);
 }
 
 void BluePrinterAudioProcessor::releaseResources()
 {
+    songCapture.cancel();
+    songPlaying.store (false, std::memory_order_release);
+    {
+        const juce::ScopedLock sl (songPlaybackLock);
+        songPlaybackSnapshot.reset();
+        blockSongPlayback.reset();
+    }
+    retiredSongPlaybacks.clear();
+    blockSongRunGeneration = 0;
+    songPlayPos.store (0, std::memory_order_release);
     stopTimer();
 
     // Stop the tuner analysis worker (0034) before the buffers it reads.
@@ -1320,7 +1416,12 @@ void BluePrinterAudioProcessor::releaseResources()
     recordBuffer.reset();
     maxRecordSamples = 0;
     takeRecorder.resetWritePos();
-    playbackSnippet.reset();
+    {
+        const juce::ScopedLock sl (playbackLock);
+        audioPlaybackSnippet.reset();
+        playbackSnippet.reset();
+        retiredPlaybackSnippets.clear();
+    }
 
     {
         const juce::ScopedLock sl (chainLock);
@@ -1347,9 +1448,16 @@ void BluePrinterAudioProcessor::releaseResources()
     blockChains.clear();
     collectRetiredChains (true);
 
-    clickBuffer.reset();
-    accentClickBuffer.reset();
-    subClickBuffer.reset();
+    {
+        const juce::ScopedLock sl (clickBufferLock);
+        clickBuffer.reset();
+        accentClickBuffer.reset();
+        subClickBuffer.reset();
+        audioClickBuffer.reset();
+        audioAccentClickBuffer.reset();
+        audioSubClickBuffer.reset();
+    }
+    retiredClickBuffers.clear();
     metronomePlayer.reset();
 }
 
@@ -1391,7 +1499,80 @@ bool BluePrinterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layou
 void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                               juce::MidiBuffer& midiMessages)
 {
+    const int totalSamples = buffer.getNumSamples();
+
+    // Fast path: the host block already fits the prepared scratch size —
+    // run the body directly with zero chunking overhead.
+    if (totalSamples <= preparedBlockSize)
+    {
+        processBlockChunk (buffer, midiMessages);
+        return;
+    }
+
+    // Oversized host block (C6): some hosts/standalones hand the plugin a
+    // block larger than prepareToPlay's samplesPerBlock (e.g. an offline
+    // bounce or a device that ignores the prepared size). The scratch
+    // buffers are only preparedBlockSize wide, so split the block into
+    // preparedBlockSize chunks over non-allocating slice views of the same
+    // channel memory, remapping the chunk's MIDI to/from the chunk-local
+    // timeline.
+    const int numChannels = buffer.getNumChannels();
+    const int viewChannels = juce::jmin (numChannels, 16);
+    float* channelPtrs[16];
+
+    // Accumulate the reassembled timeline (each chunk's original input
+    // events re-added plus any events the chunk produced) here, then swap
+    // into the host buffer at the end so we never mutate mid-iteration.
+    chunkMidiOut.clear();
+
+    for (int offset = 0; offset < totalSamples; )
+    {
+        const int chunkSize = juce::jmin (preparedBlockSize, totalSamples - offset);
+
+        for (int ch = 0; ch < viewChannels; ++ch)
+            channelPtrs[ch] = buffer.getWritePointer (ch, offset);
+
+        // Slice this chunk's input MIDI, shifting timestamps by -offset.
+        chunkMidiIn.clear();
+        for (const auto metadata : midiMessages)
+        {
+            const int pos = metadata.samplePosition;
+            if (pos >= offset && pos < offset + chunkSize)
+                chunkMidiIn.addEvent (metadata.getMessage(), pos - offset);
+        }
+
+        juce::AudioBuffer<float> chunkBuffer (channelPtrs, viewChannels, chunkSize);
+        processBlockChunk (chunkBuffer, chunkMidiIn);
+
+        // Re-add the chunk's events (its original input plus any the chunk
+        // produced: clock, start/stop) on the original timeline.
+        for (const auto metadata : chunkMidiIn)
+            chunkMidiOut.addEvent (metadata.getMessage(), metadata.samplePosition + offset);
+
+        offset += chunkSize;
+    }
+
+    midiMessages.swapWith (chunkMidiOut);
+}
+
+void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buffer,
+                                                   juce::MidiBuffer& midiMessages)
+{
     juce::ScopedNoDenormals noDenormals;
+
+    // Refresh the audio-thread click-buffer snapshot (never blocks). The
+    // message thread swaps the live buffers under clickBufferLock; keeping our
+    // own copies here means a resynth can't yank a buffer mid-render.
+    if (clickBufferLock.tryEnter())
+    {
+        audioClickBuffer       = clickBuffer;
+        audioAccentClickBuffer = accentClickBuffer;
+        audioSubClickBuffer    = subClickBuffer;
+        clickBufferLock.exit();
+    }
+    // Advances once per audio block so retired click buffers can be reclaimed
+    // on the message thread (two-generation grace, like the chain snapshots).
+    audioBlockGeneration.fetch_add (1, std::memory_order_release);
 
     const int numSamples = buffer.getNumSamples();
     const int numChannels = buffer.getNumChannels();
@@ -1417,12 +1598,22 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                 juce::Decibels::decibelsToGain (
                                     clickLevel.load (std::memory_order_acquire), -60.0f));
 
+    // Clear any output-only channels beyond the input bus: the host may
+    // hand us a wider buffer than the input bus (e.g. 1-in / 2-out), and
+    // those channels must start silent rather than passing uninitialised
+    // host garbage through to the output.
+    const int totalIn = getTotalNumInputChannels();
+    for (int ch = totalIn; ch < numChannels; ++ch)
+        buffer.clear (ch, 0, numSamples);
+
     // Apply the input trim (the record level). This is the post-DSP
     // signal we want to record and the pass-through signal when nothing
-    // else is happening. The parameter is stored in dB.
+    // else is happening. The parameter is stored in dB. Only the input
+    // channels carry signal here; output-only channels were just cleared.
     const auto inputGain = juce::Decibels::decibelsToGain (
         apvts.getRawParameterValue ("Gain")->load());
-    for (int channel = 0; channel < numChannels; ++channel)
+    const int gainChannels = juce::jmin (totalIn, numChannels);
+    for (int channel = 0; channel < gainChannels; ++channel)
         buffer.applyGain (channel, 0, numSamples, inputGain);
 
     // 1. Snapshot the chain list so a message-thread add/remove mid-block
@@ -1449,6 +1640,19 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         // released once this has advanced past their deadline, so a reused
         // snapshot never counts as progress.
         chainSnapshotGeneration.fetch_add (1, std::memory_order_release);
+    }
+
+    // Snapshot the pre-rendered song mix for this block. Same try-lock
+    // discipline as the chain snapshot: never block the audio thread; a
+    // busy lock keeps the previous block's snapshot (its shared_ptr keeps it
+    // alive even if the message thread has replaced it). The generation bump
+    // happens inside the lock and only on a successful refill, so a retired
+    // mix is not released until the audio thread has replaced its snapshot.
+    if (songPlaybackLock.tryEnter())
+    {
+        blockSongPlayback = songPlaybackSnapshot;
+        songSnapshotGeneration.fetch_add (1, std::memory_order_release);
+        songPlaybackLock.exit();
     }
 
     // 1b. Plugin delay compensation (0046). Per chain, read the active
@@ -1493,7 +1697,7 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         // change mid-capture must not move the print's alignment. The pending
         // new L applies once the capture ends. The capture cursor offset
         // below uses the same latched value.
-        const bool captureActive = takeRecorder.isActive() || looper.isActive();
+        const bool captureActive = takeRecorder.isActive() || looper.isActive() || songCapture.isActive();
         if (captureActive && ! wasCaptureActive)
         {
             captureLatency = newLatency;
@@ -1703,6 +1907,21 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const auto chainStartTicks = juce::Time::getHighResolutionTicks();
         chain->processBlock (chainScratchBuffer, *midiForChain);
 
+        // Sanitize the hosted plugin's output: a buggy third-party VST3 can
+        // emit NaN/Inf, which would poison the mix, the meters and the capture.
+        // Replace any non-finite sample with silence before it is summed or
+        // metered.
+        {
+            const int sanitiseSamples = juce::jmin (numSamples, chainScratchBuffer.getNumSamples());
+            for (int ch = 0; ch < chainScratchBuffer.getNumChannels(); ++ch)
+            {
+                float* data = chainScratchBuffer.getWritePointer (ch);
+                for (int i = 0; i < sanitiseSamples; ++i)
+                    if (! std::isfinite (data[i]))
+                        data[i] = 0.0f;
+            }
+        }
+
         // Per-chain CPU (0047): time this chain's own processBlock with a
         // monotonic clock, express it as a fraction of the block budget
         // (numSamples / sampleRate) and fold it into the smoothed value the
@@ -1778,6 +1997,32 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     //    into the region after the existing loop (overdubWritePos) while
     //    audioLoopLength stays fixed, so the loop's wrap boundary never
     //    moves mid-capture; the layer is mixed into the loop on stop.
+    // Song section capture (0068): tap the record mix into the shared
+    // recordBuffer, skipping the host latency flush at the start. The
+    // looper/take captures are mutually exclusive with this one.
+    if (songCapture.isCaptureArmed() && recordBuffer != nullptr)
+    {
+        if (recordLock.tryEnter())
+        {
+        const auto skip = songCapture.getSourceSkipRemaining();
+        if (skip >= numSamples)
+        {
+            songCapture.consumeSourceSkip (numSamples);
+        }
+        else
+        {
+            const int offset = static_cast<int> (juce::jmax (static_cast<int64_t> (0), skip));
+            const int frames = numSamples - offset;
+            if (frames > 0)
+                songCapture.captureBlock (*recordBuffer, maxRecordSamples,
+                                          recordingMixBuffer, frames, offset);
+            if (skip > 0)
+                songCapture.consumeSourceSkip (skip);
+        }
+            recordLock.exit();
+        }
+    }
+
     if (looper.isCaptureArmed() && recordBuffer != nullptr)
     {
         // Fixed-length capture (0022): the target is computed once per block;
@@ -1791,13 +2036,21 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
                                                    meter),
             static_cast<int64_t> (maxRecordSamples));
 
-        looper.captureBlock (*recordBuffer, maxRecordSamples,
-                             recordingMixBuffer, loopFrames, target, loopSkip);
+        // Serialised with the message thread via recordLock (it reallocates
+        // *recordBuffer while starting/finalising a capture); tryEnter so the
+        // audio thread never blocks. A busy lock drops this block's write —
+        // one block at a capture boundary, never a dropout.
+        if (recordLock.tryEnter())
+        {
+            looper.captureBlock (*recordBuffer, maxRecordSamples,
+                                 recordingMixBuffer, loopFrames, target, loopSkip);
+            recordLock.exit();
 
-        // The leading L-frame flush has been consumed: the next block starts
-        // writing at the module's new position.
-        if (loopSkip > 0)
-            loopCaptureSkipRemaining.fetch_sub (loopSkip, std::memory_order_acq_rel);
+            // The leading L-frame flush has been consumed: the next block starts
+            // writing at the module's new position.
+            if (loopSkip > 0)
+                loopCaptureSkipRemaining.fetch_sub (loopSkip, std::memory_order_acq_rel);
+        }
     }
 
     // 4. Record the clean (post-gain, pre-click) record mix. Access to
@@ -1843,6 +2096,21 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             ++write;
         }
         tunerRingWrite.store (write, std::memory_order_release);
+
+        // Publish a race-free snapshot for TunerWorker whenever the previous
+        // snapshot has been consumed (safe at 96-192 kHz).
+        if (write >= tunerWindowSize
+            && tunerSnapshot.size() == static_cast<size_t> (tunerWindowSize)
+            && ! tunerSnapshotReady.load (std::memory_order_acquire))
+        {
+            for (int i = 0; i < tunerWindowSize; ++i)
+            {
+                const auto idx = static_cast<size_t> (
+                    (write - tunerWindowSize + i) % tunerRingSize);
+                tunerSnapshot[static_cast<size_t> (i)] = tunerRing[idx];
+            }
+            tunerSnapshotReady.store (true, std::memory_order_release);
+        }
     }
 
     // 6. Audio loop playback. Runs after the chains so the already-
@@ -1864,8 +2132,18 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const float loopGain = juce::Decibels::decibelsToGain (
             loopLevel.load (std::memory_order_acquire));
         float loopPeakThisBlock = 0.0f;
-        if (looper.renderPlayback (buffer, *recordBuffer, numSamples,
-                                   loopGain, loopCrossfadeSamples, loopPeakThisBlock))
+        // Same recordLock guard as the capture above: the message thread can
+        // reallocate *recordBuffer around start/stop. A busy lock skips this
+        // block's playback — one block at a capture boundary, never a dropout.
+        bool loopPlayed = false;
+        if (recordLock.tryEnter())
+        {
+            loopPlayed = looper.renderPlayback (buffer, *recordBuffer, numSamples,
+                                                loopGain, loopCrossfadeSamples,
+                                                loopPeakThisBlock);
+            recordLock.exit();
+        }
+        if (loopPlayed)
             loopPlayMeter.setPeak (loopPeakThisBlock);
     }
 
@@ -1875,6 +2153,74 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     //     to recordingMixBuffer, so the captured layer holds only the new
     //     playing. Started from position 0 when the capture begins, so the
     //     layer aligns with the take's first sample.
+    // Song playback (0068): monitor-only, added after the chains and the
+    // loop playback so the captured takes are never re-processed. The
+    // click is rendered from the song position; the capture path is
+    // untouched, so a take can never contain the backing.
+    // Only play a snapshot that belongs to the current run: a restart
+    // publishes a new buffer + bounds + start position as one object, and the
+    // audio thread may still be holding the previous snapshot for a block.
+    const uint64_t runGeneration = songRunGeneration.load (std::memory_order_acquire);
+    if (songPlaying.load (std::memory_order_acquire)
+        && blockSongPlayback != nullptr
+        && blockSongPlayback->generation == runGeneration
+        && blockSongPlayback->audio != nullptr)
+    {
+        const auto& snapshot = *blockSongPlayback;
+        const auto* audio = snapshot.audio.get();
+        const int64_t total = audio->getNumSamples();
+        // First block of a run seeds from the snapshot's start (the message
+        // thread's position write cannot be clobbered by the old run); later
+        // blocks continue from the published position.
+        int64_t pos = blockSongRunGeneration == snapshot.generation
+            ? songPlayPos.load (std::memory_order_acquire)
+            : snapshot.startSample;
+        blockSongRunGeneration = snapshot.generation;
+        const int64_t clickPos = pos;
+        int written = 0;
+        const int copyChannels = juce::jmin (numChannels, audio->getNumChannels());
+        const int64_t loopStart = juce::jlimit<int64_t> (0, total, snapshot.loopStart);
+        const int64_t loopEnd = juce::jlimit<int64_t> (loopStart, total, snapshot.loopEnd);
+
+        while (written < numSamples)
+        {
+            const int64_t limit = snapshot.loopSection ? loopEnd : total;
+            if (pos >= limit)
+            {
+                if (snapshot.loopSection)
+                    pos = loopStart;
+                else
+                {
+                    songPlaying.store (false, std::memory_order_release);
+                    break;
+                }
+            }
+
+            const int toCopy = static_cast<int> (juce::jmin (
+                static_cast<int64_t> (numSamples - written),
+                juce::jmin (limit - pos, total - pos)));
+            if (toCopy <= 0)
+                break;
+
+            for (int ch = 0; ch < copyChannels; ++ch)
+                buffer.addFrom (ch, written, *audio, ch,
+                                static_cast<int> (pos), toCopy);
+            pos += toCopy;
+            written += toCopy;
+        }
+
+        // A newer run may have started (or a stop may have reset the position)
+        // while this block rendered; never stamp the old run's position over
+        // it.
+        if (songPlaying.load (std::memory_order_acquire)
+            && songRunGeneration.load (std::memory_order_acquire) == snapshot.generation)
+            songPlayPos.store (pos, std::memory_order_release);
+
+        if (metronomeEnabled.load (std::memory_order_acquire))
+            metronomePlayer.render (buffer, clickPos, numSamples,
+                                    audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+    }
+
     if (takeRecorder.isOverdubCapture())
         takeRecorder.renderOverdubMonitor (buffer, numSamples, loopCrossfadeSamples);
 
@@ -1901,11 +2247,41 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     //    take-recorder pre-roll below but drives the looper's own capture
     //    state. Rendered post-chain so the click is at the same level and
     //    colour as the take recorder's.
+    // Song section count-in (0068): the same one-bar/N-beat pre-roll and
+    // continuous click clock as the looper, but it arms SongCapture rather
+    // than the looper. The first block after the count-in skips the host
+    // latency flush so the take starts on the downbeat.
+    if (songCapture.isPreRollActive())
+    {
+        const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
+        if (metronomeEnabled.load (std::memory_order_acquire))
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+
+        const int64_t newPos = startPos + numSamples;
+        const bool done = PreRoll::isComplete (
+            newPos, currentSampleRate,
+            bpm.load (std::memory_order_acquire),
+            songCapture.getCountInBeats(),
+            meter.beatUnit);
+
+        if (done)
+        {
+            songCapture.beginCapture();
+            songCapture.setSourceSkip (effectiveLatencySamples.load (std::memory_order_acquire));
+            if (clockRunning.load (std::memory_order_acquire))
+                midiStartPending.store (true, std::memory_order_release);
+        }
+
+        metronomePosition.store (newPos, std::memory_order_release);
+        transportPosition.store (newPos, std::memory_order_release);
+        clockAdvancedThisBlock = true;
+    }
+
     if (looper.isPreRollActive())
     {
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, clickBuffer, accentClickBuffer, subClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
 
         const int64_t newPos = startPos + numSamples;
         const bool done = PreRoll::isComplete (
@@ -1946,7 +2322,8 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
     if (takeRecorder.isPreRollActive())
     {
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
-        metronomePlayer.render (buffer, startPos, numSamples, clickBuffer, accentClickBuffer, subClickBuffer);
+        if (metronomeEnabled.load (std::memory_order_acquire))
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
 
         const int64_t newPos = startPos + numSamples;
         const bool done = PreRoll::isComplete (
@@ -1984,7 +2361,7 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire)
             && clickDuringCapture.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, clickBuffer, accentClickBuffer, subClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
 
         const int64_t newPos = startPos + numSamples;
         metronomePosition.store (newPos, std::memory_order_release);
@@ -2003,7 +2380,21 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire)
             && clickDuringCapture.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, clickBuffer, accentClickBuffer, subClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+
+        const int64_t newPos = startPos + numSamples;
+        metronomePosition.store (newPos, std::memory_order_release);
+        transportPosition.store (newPos, std::memory_order_release);
+        clockAdvancedThisBlock = true;
+    }
+
+    // Click through the song capture (count-in already advanced the clock).
+    if (songCapture.isCaptureArmed() && ! clockAdvancedThisBlock)
+    {
+        const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
+        if (metronomeEnabled.load (std::memory_order_acquire)
+            && clickDuringCapture.load (std::memory_order_acquire))
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
 
         const int64_t newPos = startPos + numSamples;
         metronomePosition.store (newPos, std::memory_order_release);
@@ -2053,7 +2444,7 @@ void BluePrinterAudioProcessor::processBlock (juce::AudioBuffer<float>& buffer,
             // ride the same clock and gate their own click with
             // clickDuringCapture.
             if (metronomeEnabled.load (std::memory_order_acquire))
-                metronomePlayer.render (buffer, blockStartMetronomePos, numSamples, clickBuffer, accentClickBuffer, subClickBuffer);
+                metronomePlayer.render (buffer, blockStartMetronomePos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
         }
 
         const int64_t clockPos = metronomePosition.load (std::memory_order_acquire);
@@ -2130,34 +2521,38 @@ void BluePrinterAudioProcessor::renderMidiClockInBlock (juce::MidiBuffer& midiMe
 
 void BluePrinterAudioProcessor::renderPlayback (juce::AudioBuffer<float>& destination, int numSamples)
 {
-    int currentId = playingSnippetId.load (std::memory_order_acquire);
+    // Never block or touch the library here: pick up the message thread's
+    // published snippet with a try-lock. A busy lock keeps the previous
+    // snapshot (its shared_ptr keeps it alive).
+    if (playbackLock.tryEnter())
+    {
+        audioPlaybackSnippet = playbackSnippet;
+        playbackLock.exit();
+    }
+
+    const int currentId = playingSnippetId.load (std::memory_order_acquire);
     if (currentId < 0)
     {
         playbackActive.store (false, std::memory_order_release);
         return;
     }
 
-    if (playbackSnippet == nullptr || playbackSnippet->id != currentId)
-    {
-        playbackSnippet = library.findById (currentId);
-        playbackReadPos.store (0, std::memory_order_release);
-    }
-
-    if (playbackSnippet == nullptr || playbackSnippet->audio == nullptr)
-    {
-        playbackActive.store (false, std::memory_order_release);
-        playingSnippetId.store (-1, std::memory_order_release);
+    // The message thread publishes the snippet before flipping the id and
+    // active flags, so a fresh start may need one block before this
+    // snapshot catches up. Wait (silence) rather than reading the library
+    // from the audio thread.
+    if (audioPlaybackSnippet == nullptr
+        || audioPlaybackSnippet->id != currentId
+        || audioPlaybackSnippet->audio == nullptr)
         return;
-    }
 
-    const auto& audio = *playbackSnippet->audio;
+    const auto& audio = *audioPlaybackSnippet->audio;
     auto readPos = static_cast<int> (playbackReadPos.load (std::memory_order_acquire));
     const int totalSamples = audio.getNumSamples();
 
-    // A seek queued by the message thread (click/drag on the waveform, or a
-    // start-with-offset) is applied here, after the re-fetch above may have
-    // reset playbackReadPos to 0. Clamp so a seek past the end can't skip
-    // the whole snippet.
+    // A seek queued by the message thread (click/drag on the waveform, or
+    // a start-with-offset) is applied here. Clamp so a seek past the end
+    // can't skip the whole snippet.
     const auto pendingSeek = playbackSeekSamples.exchange (-1, std::memory_order_acq_rel);
     if (pendingSeek >= 0)
         readPos = juce::jlimit (0, juce::jmax (0, totalSamples - 1), static_cast<int> (pendingSeek));
@@ -2174,7 +2569,8 @@ void BluePrinterAudioProcessor::renderPlayback (juce::AudioBuffer<float>& destin
     const int toCopy   = juce::jmin (numSamples, totalSamples - readPos);
 
     // Non-destructive per-snippet trim, applied before the master Output.
-    const float snippetGain = juce::Decibels::decibelsToGain (playbackSnippet->gainDb);
+    const float snippetGain = juce::Decibels::decibelsToGain (
+        playbackGainDb.load (std::memory_order_acquire));
     for (int ch = 0; ch < channels; ++ch)
     {
         destination.copyFrom (ch, 0, audio, ch, readPos, toCopy);
@@ -2219,6 +2615,9 @@ void BluePrinterAudioProcessor::startRecording()
 {
     if (takeRecorder.isActive())
         return;
+    if (songCapture.isActive())
+        return;
+    stopSongPlayback();
 
     if (playbackActive.load (std::memory_order_acquire))
         stopPlayback();
@@ -2246,11 +2645,24 @@ void BluePrinterAudioProcessor::startRecording()
     // layer onto, this capture records a new layer after the take instead
     // of replacing it. The layer plays back the take while you play along
     // and is wrap-mixed in on stop. Fresh otherwise.
-    takeRecorder.markOverdubPending (takeRecorder.wantsOverdub());
+    bool overdubStart = takeRecorder.wantsOverdub();
+
+    // C1: stage the shared record buffer here on the message thread, under
+    // the record lock. The audio thread only flips the capture atomics
+    // (arm*Staged) when the count-in ends, so processBlock never clears or
+    // copies the buffer.
+    {
+        const juce::ScopedLock sl (recordLock);
+        if (overdubStart && ! takeRecorder.stageOverdub (*recordBuffer))
+            overdubStart = false;
+        if (! overdubStart)
+            takeRecorder.stageFresh (*recordBuffer);
+    }
+    takeRecorder.markOverdubPending (overdubStart);
 
     // Stems are captured for fresh takes only; an overdub layer is not a
     // fresh mix (0038).
-    if (takeRecorder.wantsOverdub())
+    if (overdubStart)
         stemCapture.clear();
     else
         armStemsForCapture ("take");
@@ -2277,6 +2689,9 @@ void BluePrinterAudioProcessor::startRecording()
 
 void BluePrinterAudioProcessor::setLooperRecording (bool enabled)
 {
+        if (songCapture.isActive())
+            return;
+        stopSongPlayback();
     if (enabled)
     {
         // The looper and the take recorder share recordBuffer; don't let
@@ -2516,7 +2931,6 @@ int BluePrinterAudioProcessor::saveLoopSnippet()
     if (snippet == nullptr)
         return -1;
 
-    listeners.call ([](Listener& l) { l.libraryChanged(); });
 
     // One-click save to the library folder, like the take recorder. No
     // folder set = the snippet stays in the in-memory library only.
@@ -2534,9 +2948,10 @@ int BluePrinterAudioProcessor::saveLoopSnippet()
         {
             juce::ScopedLock lock (libraryFolderLock);
             lastSaveError = outError;
-            listeners.call ([](Listener& l) { l.libraryChanged(); });
         }
     }
+
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
 
     return snippet->id;
 }
@@ -2759,9 +3174,17 @@ bool BluePrinterAudioProcessor::exportStems (const juce::String& source,
 
 void BluePrinterAudioProcessor::setLooperPlaying (bool enabled)
 {
-    // Loop playback takes over the transport: the song rehearsal stops (0066).
+    // A song section capture owns the transport; nothing else starts over it.
+    if (enabled && (songCapture.isActive() || songCapture.getWritePos() > 0))
+        return;
+
+    // Loop playback takes over the transport: the song player and rehearsal
+    // stop (0066/0068).
     if (enabled)
+    {
+        stopSongPlayback();
         clearPracticeRunning();
+    }
 
     // Loop playback supersedes take-review playback.
     if (enabled && takeRecorder.isReviewPlaying())
@@ -2917,12 +3340,9 @@ void BluePrinterAudioProcessor::beginActualRecording()
         effectiveLatencySamples.load (std::memory_order_acquire),
         std::memory_order_release);
 
-    // A new take reuses recordBuffer as live scratch; the take stack is left
-    // intact (0037). Audio-thread safe: the module touches atomics only.
-    {
-        const juce::ScopedLock sl (recordLock);
-        takeRecorder.beginFresh (*recordBuffer);
-    }
+    // The message thread already staged recordBuffer at startRecording; the
+    // audio thread only flips atomics here (C1).
+    takeRecorder.armFreshStaged();
 
     transportPosition.store (0, std::memory_order_release);
 
@@ -2939,19 +3359,18 @@ void BluePrinterAudioProcessor::beginActualRecording()
 
 void BluePrinterAudioProcessor::beginActualTakeOverdub()
 {
-    // Layering stages the selected take into recordBuffer and captures the
-    // new input after it (writePos = selected length); the processor
-    // wrap-mixes the layer back into the same take on stop.
+    // The layer was staged into recordBuffer by startRecording; capture the
+    // new input after it (writePos = selected length) and let the processor
+    // wrap-mix the layer back into the same take on stop.
     // Same capture cursor offset as a fresh take: the layer starts on the
     // loop downbeat, not L frames late (0046). Set before the capture arms.
     takeCaptureSkipRemaining.store (
         effectiveLatencySamples.load (std::memory_order_acquire),
         std::memory_order_release);
 
-    {
-        const juce::ScopedLock sl (recordLock);
-        takeRecorder.beginOverdub (*recordBuffer);
-    }
+    // The message thread already staged the selected take into recordBuffer;
+    // the audio thread only flips atomics here (C1).
+    takeRecorder.armOverdubStaged();
 
     transportPosition.store (0, std::memory_order_release);
 
@@ -3013,6 +3432,9 @@ void BluePrinterAudioProcessor::stopRecording()
 
 void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample)
 {
+    if (songCapture.isActive())
+        return;
+    stopSongPlayback();
     if (snippetId < 0)
         return;
 
@@ -3025,7 +3447,10 @@ void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample)
 
     stopMelodyPlayback();
 
-    if (library.indexOfId (snippetId) < 0)
+    // Resolve on the message thread; the audio thread must never call
+    // findById (it can block on the library lock).
+    auto snippet = library.findById (snippetId);
+    if (snippet == nullptr || snippet->audio == nullptr)
         return;
 
     // Snippet playback takes over the transport: the song rehearsal stops
@@ -3033,11 +3458,25 @@ void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample)
     clearPracticeRunning();
 
     const auto clampedStart = static_cast<int64_t> (juce::jmax (0, startSample));
+    playbackGainDb.store (snippet->gainDb, std::memory_order_release);
+
+    {
+        const juce::ScopedLock sl (playbackLock);
+        if (playbackSnippet != nullptr)
+        {
+            RetiredPlaybackSnippet retired;
+            retired.snippet = std::move (playbackSnippet);
+            retired.deadlineGeneration = audioBlockGeneration.load (std::memory_order_acquire)
+                                       + retireGraceRefills;
+            retiredPlaybackSnippets.push_back (std::move (retired));
+        }
+        playbackSnippet = std::move (snippet);
+    }
+
     playbackReadPos.store (clampedStart, std::memory_order_release);
     playbackSeekSamples.store (clampedStart, std::memory_order_release);
     playingSnippetId.store (snippetId, std::memory_order_release);
     playbackActive.store (true, std::memory_order_release);
-    playbackSnippet.reset();
 
     listeners.call ([](Listener& l) { l.transportChanged(); });
 }
@@ -3063,7 +3502,18 @@ void BluePrinterAudioProcessor::stopPlayback()
     playingSnippetId.store (-1, std::memory_order_release);
     playbackReadPos.store (0, std::memory_order_release);
     playbackSeekSamples.store (-1, std::memory_order_release);
-    playbackSnippet.reset();
+    {
+        const juce::ScopedLock sl (playbackLock);
+        if (playbackSnippet != nullptr)
+        {
+            RetiredPlaybackSnippet retired;
+            retired.snippet = std::move (playbackSnippet);
+            retired.deadlineGeneration = audioBlockGeneration.load (std::memory_order_acquire)
+                                       + retireGraceRefills;
+            retiredPlaybackSnippets.push_back (std::move (retired));
+        }
+        playbackSnippet.reset();
+    }
 
     listeners.call ([](Listener& l) { l.transportChanged(); });
 }
@@ -3081,12 +3531,15 @@ void BluePrinterAudioProcessor::setPracticeRunning (bool enabled, int64_t startS
 
     // A capture owns the transport. The frontend disables its rehearsal
     // buttons too, so this only guards a stale click.
-    if (takeRecorder.isActive() || looper.isActive() || looper.isOverdubCapture())
+    if (takeRecorder.isActive() || looper.isActive() || looper.isOverdubCapture()
+        || songCapture.isActive() || songCapture.getWritePos() > 0)
         return;
 
     // Rehearsal is not synced to any other playback: stop snippet playback,
-    // take review, loop playback and the melody audition first. Each call
-    // notifies on its own; the final notify below covers the position/flag.
+    // take review, loop playback, the song player and the melody audition
+    // first. Each call notifies on its own; the final notify below covers the
+    // position/flag.
+    stopSongPlayback();
     stopPlayback();
     setTakePlayback (false);
     setLooperPlaying (false);
@@ -3249,6 +3702,13 @@ bool BluePrinterAudioProcessor::setSnippetGain (int id, float gainDb)
     if (! library.updateGain (id, gainDb))
         return false;
 
+    // The audio thread renders the trim from an atomic, never from the
+    // library's Snippet (which the message thread may be mutating). The
+    // library clamps to -24..+24; mirror that here.
+    if (playingSnippetId.load (std::memory_order_acquire) == id)
+        playbackGainDb.store (juce::jlimit (-24.0f, 24.0f, gainDb),
+                             std::memory_order_release);
+
     // Defer the sidecar write and the library snapshot: the Gain knob
     // emits on every pointer move, and rebuilding the whole snippets
     // payload per tick is what makes such knobs laggy. The in-memory
@@ -3376,11 +3836,14 @@ void BluePrinterAudioProcessor::detectSnippetKeyAndNotes (int id)
     // The detection walks the entire audio buffer and does a 4096-point
     // FFT per frame, so it can take a few hundred ms on a long
     // snippet. Run it on a worker thread and post the result back.
-    std::thread ([this, id, audio, sampleRate]()
+    const auto alive = aliveToken;
+    std::thread ([this, id, audio, sampleRate, alive]()
     {
         const KeyDetectionResult result = KeyDetector::detectKey (*audio, sampleRate);
-        juce::MessageManager::callAsync ([this, id, result]()
+        juce::MessageManager::callAsync ([this, id, result, alive]()
         {
+            if (! alive->load (std::memory_order_acquire))
+                return;
             auto snippet = library.findById (id);
             if (snippet == nullptr)
                 return; // snippet was deleted while we were analysing
@@ -3465,6 +3928,12 @@ void BluePrinterAudioProcessor::setMetronomeEnabled (bool enabled)
 
 void BluePrinterAudioProcessor::setBpm (float newBpm)
 {
+    // A song section capture is a fixed-length take: its target, count-in and
+    // recorded tempo are latched at arm time. A mid-capture tempo change would
+    // mislabel the take, so block it (the UI locks the BPM knob too).
+    if (songCapture.isActive() || songCapture.getWritePos() > 0)
+        return;
+
     const float clamped = juce::jlimit (20.0f, 300.0f, newBpm);
     if (juce::approximatelyEqual (bpm.load (std::memory_order_acquire), clamped))
         return;
@@ -3478,7 +3947,8 @@ void BluePrinterAudioProcessor::registerTapTempo (int64_t nowMs)
     // mid-capture BPM change would move the looper's fixed-length target and
     // grid trim. The Tap control is disabled in the UI at the same time; this
     // is the authoritative guard.
-    if (takeRecorder.isActive() || looper.isActive())
+    if (takeRecorder.isActive() || looper.isActive()
+        || songCapture.isActive() || songCapture.getWritePos() > 0)
         return;
 
     if (const auto averaged = tapTempo.tap (nowMs))
@@ -3490,6 +3960,11 @@ void BluePrinterAudioProcessor::registerTapTempo (int64_t nowMs)
 // fixed-length target, crop beats and click accents use it going forward.
 void BluePrinterAudioProcessor::setTimeSignature (int numerator, int denominator)
 {
+    // Locked while a song take is armed/recording, like the tempo: the bar
+    // length is latched at arm time and the take records the song's meter.
+    if (songCapture.isActive() || songCapture.getWritePos() > 0)
+        return;
+
     // Only the supported meters are accepted (mirrors the UI selector); any
     // other pair falls back to 4/4.
     static const std::pair<int, int> supported[] = {
@@ -3528,10 +4003,14 @@ void BluePrinterAudioProcessor::setTunerOpen (bool open)
     if (tunerOpen.load (std::memory_order_acquire) == open)
         return;
 
+    // Reset the ring pointer BEFORE publishing tunerOpen so processBlock
+    // (which gates on tunerOpen) can never observe the flag with a stale
+    // write index from the previous session.
+    tunerRingWrite.store (0, std::memory_order_release);
+    tunerSnapshotReady.store (false, std::memory_order_release);
     tunerOpen.store (open, std::memory_order_release);
     tunerFrequency.store (0.0f, std::memory_order_release);
     tunerConfidence.store (0.0f, std::memory_order_release);
-    tunerRingWrite.store (0, std::memory_order_release);
 
     if (open)
         startTunerWorker();
@@ -3687,16 +4166,71 @@ void BluePrinterAudioProcessor::resynthesizeClicks()
     // tick voice (half the amplitude) so it sits under the beat.
     const ClickSynth::Voice tickVoice { clickPitch, clickDecay, 0.040, clickVolume, clickNoise };
 
-    clickBuffer = std::make_shared<const std::vector<float>> (
+    // Build the new waveforms OFF the lock so the audio thread is never blocked
+    // while the (message-thread) synthesis runs.
+    auto newTick = std::make_shared<const std::vector<float>> (
         ClickSynth::render (sampleRate, tickVoice));
-
-    accentClickBuffer = std::make_shared<const std::vector<float>> (
+    auto newAccent = std::make_shared<const std::vector<float>> (
         ClickSynth::render (sampleRate,
                             { clickAccentPitch, clickDecay * 0.78, 0.055,
                               clickAccentVolume, clickNoise }));
-
-    subClickBuffer = std::make_shared<const std::vector<float>> (
+    auto newSub = std::make_shared<const std::vector<float>> (
         ClickSynth::render (sampleRate, ClickSynth::subdivisionVoice (tickVoice)));
+
+    std::shared_ptr<const std::vector<float>> oldTick, oldAccent, oldSub;
+    {
+        const juce::ScopedLock sl (clickBufferLock);
+        oldTick   = std::move (clickBuffer);
+        oldAccent = std::move (accentClickBuffer);
+        oldSub    = std::move (subClickBuffer);
+        clickBuffer       = std::move (newTick);
+        accentClickBuffer = std::move (newAccent);
+        subClickBuffer    = std::move (newSub);
+    }
+
+    // Retire the replaced buffers on the message thread until the audio
+    // thread has refilled its snapshot (audioBlockGeneration + 2), so a
+    // concurrent audio render can never free the buffer out from under itself.
+    if (oldTick != nullptr || oldAccent != nullptr || oldSub != nullptr)
+    {
+        RetiredClickBuffers retired;
+        retired.tick   = std::move (oldTick);
+        retired.accent = std::move (oldAccent);
+        retired.sub    = std::move (oldSub);
+        retired.deadlineGeneration =
+            audioBlockGeneration.load (std::memory_order_acquire) + retireGraceRefills;
+        retiredClickBuffers.push_back (std::move (retired));
+    }
+}
+
+void BluePrinterAudioProcessor::collectRetiredClickBuffers (bool force)
+{
+    if (retiredClickBuffers.empty())
+        return;
+
+    const auto generation = audioBlockGeneration.load (std::memory_order_acquire);
+    retiredClickBuffers.erase (
+        std::remove_if (retiredClickBuffers.begin(), retiredClickBuffers.end(),
+            [generation, force] (const RetiredClickBuffers& retired)
+            {
+                return force || generation >= retired.deadlineGeneration;
+            }),
+        retiredClickBuffers.end());
+}
+
+void BluePrinterAudioProcessor::collectRetiredPlaybackSnippets()
+{
+    if (retiredPlaybackSnippets.empty())
+        return;
+
+    const auto generation = audioBlockGeneration.load (std::memory_order_acquire);
+    retiredPlaybackSnippets.erase (
+        std::remove_if (retiredPlaybackSnippets.begin(), retiredPlaybackSnippets.end(),
+            [generation] (const RetiredPlaybackSnippet& retired)
+            {
+                return generation >= retired.deadlineGeneration;
+            }),
+        retiredPlaybackSnippets.end());
 }
 
 // -------------------------------------------------------------------------
@@ -3822,6 +4356,21 @@ juce::String BluePrinterAudioProcessor::getLastSaveError() const
 {
     juce::ScopedLock lock (libraryFolderLock);
     return lastSaveError;
+}
+
+void BluePrinterAudioProcessor::clearLastSaveError()
+{
+    juce::ScopedLock lock (libraryFolderLock);
+    lastSaveError.clear();
+}
+
+juce::String BluePrinterAudioProcessor::consumeSongNotice()
+{
+    // Message thread only (finaliseSongCapture and the editor timer both run
+    // there), so no lock is needed.
+    auto notice = pendingSongNotice;
+    pendingSongNotice.clear();
+    return notice;
 }
 
 std::map<juce::String, juce::String> BluePrinterAudioProcessor::getTagNames() const
@@ -4007,24 +4556,735 @@ void BluePrinterAudioProcessor::flushSongPersist()
 
 bool BluePrinterAudioProcessor::saveSong (const Song& song)
 {
-    if (! songs.upsert (song))
+    // Document saves are the frontend's only write path for text, chords and
+    // section order. Takes and activeTakeId stay backend-owned so a save built
+    // from a document that predates a capture/import/delete cannot undo it.
+    const auto* stored = songs.findSanitised (song.id);
+    if (! songs.upsert (SongStore::mergeFrontendDocument (song, stored)))
         return false;
 
+    clearLastSaveError();
     armSongPersist();
     listeners.call ([](Listener& l) { l.libraryChanged(); });
     return true;
 }
 
+void BluePrinterAudioProcessor::saveSongNow()
+{
+    songPersistPending = false;
+    if (auto* props = getUserState())
+    {
+        props->setValue ("songs", songs.toJson());
+        props->saveIfNeeded();
+    }
+    clearLastSaveError();
+    // Echo the document so the frontend can settle its explicit Save state on
+    // a real backend ack instead of guessing.
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
+}
 bool BluePrinterAudioProcessor::deleteSong (const juce::String& id)
 {
     if (! songs.remove (id))
         return false;
 
+    clearLastSaveError();
+    if (songPlaybackSongId == id)
+        stopSongPlayback();
+    if (songCaptureSongId == id)
+        clearSongCaptureContext();
+    songAudio.deleteSongFolder (id);
+
     armSongPersist();
     listeners.call ([](Listener& l) { l.libraryChanged(); });
     return true;
 }
 
+//==============================================================================
+// Song v2 (0068): song-owned takes, in-tab fixed-length capture, whole-song
+// monitor playback and mixdown export. All message-thread except the
+// SongCapture audio-thread write and the playback render.
+void BluePrinterAudioProcessor::clearSongCaptureContext()
+{
+    songCapture.cancel();
+    songCaptureSongId.clear();
+    songCaptureSectionId.clear();
+    songCaptureBars = 0;
+    songCaptureTarget = 0;
+}
+
+void BluePrinterAudioProcessor::startSongCapture (const juce::String& songId,
+                                                  const juce::String& sectionId)
+{
+    // getWritePos() > 0 also covers the few milliseconds between the
+    // audio-thread auto-stop and the timer that finalises the take.
+    if (songCapture.isActive() || songCapture.getWritePos() > 0
+        || takeRecorder.isActive() || looper.isActive())
+        return;
+
+    clearLastSaveError();
+
+    if (recordBuffer == nullptr || maxRecordSamples <= 0)
+    {
+        lastSaveError = "The audio device is not ready yet. Open an audio device and press Record again.";
+        listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
+        return;
+    }
+
+    const auto* song = songs.find (songId);
+    if (song == nullptr || song->sections.empty())
+    {
+        pendingSongNotice = "The song could not be found — reopen it and try again.";
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    const SongSection* section = nullptr;
+    for (const auto& entry : song->sections)
+        if (entry.id == sectionId)
+            section = &entry;
+    if (section == nullptr || section->bars <= 0)
+    {
+        pendingSongNotice = "The section could not be found — it may have been deleted.";
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    // One capture at a time: stop every other monitor source.
+    stopPlayback();
+    takeRecorder.stopReview();
+    stopMelodyPlayback();
+    if (looper.isPlaying())
+        setLooperPlaying (false);
+    if (looper.isActive())
+        setLooperRecording (false);
+    stopSongPlayback();
+    clearPracticeRunning();
+    takeRecorder.stopReview();
+
+    // The song owns the tempo/meter of its take.
+    bpm.store (song->bpm, std::memory_order_release);
+    timeSignatureNumerator.store (song->numerator, std::memory_order_release);
+    timeSignatureDenominator.store (song->denominator, std::memory_order_release);
+
+    const auto target = LooperGrid::computeFixedLengthSamples (
+        section->bars, currentSampleRate, song->bpm, currentTimeSignature());
+    if (target <= 0 || target > static_cast<int64_t> (maxRecordSamples))
+    {
+        lastSaveError = "This section is longer than 2:00 at this tempo. Shorten it or raise the tempo.";
+        listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
+        return;
+    }
+
+    songCaptureSongId = songId;
+    songCaptureSectionId = sectionId;
+    songCaptureBars = section->bars;
+    songCaptureTarget = target;
+    metronomePosition.store (0, std::memory_order_release);
+    transportPosition.store (0, std::memory_order_release);
+
+    const int beats = countInBeats.load (std::memory_order_acquire);
+    if (metronomeEnabled.load (std::memory_order_acquire) && beats > 0)
+        songCapture.armCountIn (target, beats);
+    else
+        songCapture.armNow (target, effectiveLatencySamples.load (std::memory_order_acquire));
+
+    updateClockRunState();
+    listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+void BluePrinterAudioProcessor::stopSongCapture()
+{
+    if (! songCapture.isActive() && songCapture.getWritePos() <= 0)
+        return;
+
+    if (songCapture.isPreRollActive())
+    {
+        cancelSongCapture();
+        return;
+    }
+
+    songCapture.stop();
+    finaliseSongCapture (false);
+}
+
+void BluePrinterAudioProcessor::cancelSongCapture()
+{
+    if (! songCapture.isActive() && songCapture.getWritePos() <= 0)
+        return;
+    clearSongCaptureContext();
+    transportPosition.store (0, std::memory_order_release);
+    metronomePosition.store (0, std::memory_order_release);
+    listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+int BluePrinterAudioProcessor::getSongCaptureBar() const
+{
+    if (songCaptureTarget <= 0 || currentSampleRate <= 0.0)
+        return 0;
+    const auto bar = LooperGrid::computeFixedLengthSamples (
+        1, currentSampleRate, bpm.load (std::memory_order_acquire), currentTimeSignature());
+    if (bar <= 0)
+        return 0;
+    return static_cast<int> (songCapture.getWritePos() / bar);
+}
+
+int BluePrinterAudioProcessor::getSongCaptureCountInBeat() const
+{
+    if (! songCapture.isPreRollActive())
+        return 0;
+
+    const auto beat = LooperGrid::samplesPerBeat (
+        currentSampleRate,
+        bpm.load (std::memory_order_acquire),
+        timeSignatureDenominator.load (std::memory_order_acquire));
+    if (beat <= 0.0)
+        return 1;
+    return 1 + static_cast<int> (metronomePosition.load (std::memory_order_acquire) / beat);
+}
+void BluePrinterAudioProcessor::finaliseSongCapture (bool autoStopped)
+{
+    const auto songId = songCaptureSongId;
+    const auto sectionId = songCaptureSectionId;
+    const auto target = songCaptureTarget;
+    const auto captured = autoStopped
+        ? target
+        : juce::jmin (target, songCapture.getWritePos());
+
+    songCapture.stop();
+
+    if (songId.isEmpty() || sectionId.isEmpty() || captured <= 0 || recordBuffer == nullptr)
+    {
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    // A tap shorter than half a bar is almost always a mistake; discard it
+    // with an explanation instead of silently losing the take.
+    const auto bar = LooperGrid::computeFixedLengthSamples (
+        1, currentSampleRate, bpm.load (std::memory_order_acquire), currentTimeSignature());
+    if (bar > 0 && captured < bar / 2)
+    {
+        pendingSongNotice = "Section capture was too short to keep (under half a bar). "
+                            "Record at least half a bar, or let it run to the end.";
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    std::shared_ptr<juce::AudioBuffer<float>> takeAudio;
+    {
+        const juce::ScopedLock sl (recordLock);
+        takeAudio = CaptureCopy::copyRegion (*recordBuffer, 0, static_cast<int> (captured));
+    }
+
+    if (takeAudio == nullptr)
+    {
+        pendingSongNotice = "The section capture could not be read — nothing was saved.";
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    const auto* existing = songs.find (songId);
+    if (existing == nullptr)
+    {
+        pendingSongNotice = "The song was removed while recording — the take was not saved.";
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    Song updated = *existing;
+    SongSection* section = nullptr;
+    for (auto& entry : updated.sections)
+        if (entry.id == sectionId)
+            section = &entry;
+    if (section == nullptr)
+    {
+        pendingSongNotice = "The section was removed while recording — the take was not saved.";
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    juce::String takeId;
+    for (int n = 1; n < 10000; ++n)
+    {
+        const auto candidate = "t" + juce::String (n);
+        const bool taken = std::any_of (section->takes.begin(), section->takes.end(),
+                                        [&candidate] (const SongTake& t) { return t.id == candidate; });
+        if (! taken)
+        {
+            takeId = candidate;
+            break;
+        }
+    }
+    if (takeId.isEmpty())
+    {
+        pendingSongNotice = "This section has no free take slot — delete a take first.";
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+        return;
+    }
+
+    juce::String relativeFile, error;
+    if (! songAudio.writeTake (songId, sectionId, takeId, *takeAudio,
+                               currentSampleRate, relativeFile, error))
+    {
+        lastSaveError = error;
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
+        return;
+    }
+
+    SongTake take;
+    take.id = takeId;
+    take.file = relativeFile;
+    take.lengthSamples = takeAudio->getNumSamples();
+    take.sampleRate = currentSampleRate;
+    take.bars = section->bars;
+    take.recordedBpm = updated.bpm;
+    take.createdAt = juce::Time::getCurrentTime();
+
+    if (static_cast<int> (section->takes.size()) >= SongStore::maxTakesPerSection)
+    {
+        // Bounded: the oldest take goes (its file is kept on disk so a
+        // user who deletes a newer one can still find it in the folder; the
+        // document only references the kept takes).
+        const SongTake dropped = section->takes.front();
+        section->takes.erase (section->takes.begin());
+        songAudio.trashTake (songId, dropped);
+    }
+    section->takes.push_back (take);
+    section->activeTakeId = take.id;
+
+    if (! songs.upsert (updated))
+    {
+        songAudio.deleteTake (songId, take);
+        lastSaveError = "Could not add the take to the song.";
+        clearSongCaptureContext();
+        listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
+        return;
+    }
+
+    flushSongPersist();
+    clearSongCaptureContext();
+    listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
+}
+bool BluePrinterAudioProcessor::setSongTakeActive (const juce::String& songId,
+                                                   const juce::String& sectionId,
+                                                   const juce::String& takeId)
+{
+    const auto* existing = songs.find (songId);
+    if (existing == nullptr)
+        return false;
+
+    Song updated = *existing;
+    SongSection* section = nullptr;
+    for (auto& entry : updated.sections)
+        if (entry.id == sectionId)
+            section = &entry;
+    if (section == nullptr)
+        return false;
+
+    const bool exists = std::any_of (section->takes.begin(), section->takes.end(),
+                                     [&takeId] (const SongTake& t) { return t.id == takeId; });
+    if (! exists)
+        return false;
+
+    section->activeTakeId = takeId;
+    if (! songs.upsert (updated))
+        return false;
+
+    if (songPlaying.load (std::memory_order_acquire) && songPlaybackSongId == songId)
+        stopSongPlayback();
+
+    clearLastSaveError();
+    flushSongPersist();
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::deleteSongTake (const juce::String& songId,
+                                                const juce::String& sectionId,
+                                                const juce::String& takeId)
+{
+    const auto* existing = songs.find (songId);
+    if (existing == nullptr)
+        return false;
+
+    Song updated = *existing;
+    SongSection* section = nullptr;
+    for (auto& entry : updated.sections)
+        if (entry.id == sectionId)
+            section = &entry;
+    if (section == nullptr)
+        return false;
+
+    auto it = std::find_if (section->takes.begin(), section->takes.end(),
+                            [&takeId] (const SongTake& t) { return t.id == takeId; });
+    if (it == section->takes.end())
+        return false;
+
+    const SongTake removed = *it;
+    section->takes.erase (it);
+    if (section->activeTakeId == takeId)
+        section->activeTakeId = section->takes.empty() ? juce::String() : section->takes.back().id;
+
+    if (! songs.upsert (updated))
+        return false;
+
+    songAudio.deleteTake (songId, removed);
+    if (songPlaying.load (std::memory_order_acquire) && songPlaybackSongId == songId)
+        stopSongPlayback();
+
+    clearLastSaveError();
+    flushSongPersist();
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::importSongTake (const juce::String& songId,
+                                                const juce::String& sectionId,
+                                                int snippetId)
+{
+    const auto* existing = songs.find (songId);
+    if (existing == nullptr)
+        return false;
+
+    auto snippet = library.findById (snippetId);
+    if (snippet == nullptr || snippet->audio == nullptr || snippet->audio->getNumSamples() <= 0)
+    {
+        lastSaveError = "The library recording could not be read.";
+        listeners.call ([](Listener& l) { l.libraryChanged(); });
+        return false;
+    }
+
+    Song updated = *existing;
+    SongSection* section = nullptr;
+    for (auto& entry : updated.sections)
+        if (entry.id == sectionId)
+            section = &entry;
+    if (section == nullptr)
+        return false;
+
+    juce::String takeId;
+    for (int n = 1; n < 10000; ++n)
+    {
+        const auto candidate = "t" + juce::String (n);
+        const bool taken = std::any_of (section->takes.begin(), section->takes.end(),
+                                        [&candidate] (const SongTake& t) { return t.id == candidate; });
+        if (! taken)
+        {
+            takeId = candidate;
+            break;
+        }
+    }
+
+    juce::String relativeFile, error;
+    if (takeId.isEmpty()
+        || ! songAudio.writeTake (songId, sectionId, takeId, *snippet->audio,
+                                  snippet->sampleRate > 0.0 ? snippet->sampleRate : currentSampleRate,
+                                  relativeFile, error))
+    {
+        if (error.isNotEmpty())
+            lastSaveError = error;
+        listeners.call ([](Listener& l) { l.libraryChanged(); });
+        return false;
+    }
+
+    if (section->snippetId == snippet->id)
+    {
+        section->snippetId = 0;
+        section->recordedBpm = 0.0f;
+        section->recordedBars = 0;
+    }
+
+    SongTake take;
+    take.id = takeId;
+    take.file = relativeFile;
+    take.lengthSamples = snippet->audio->getNumSamples();
+    take.sampleRate = snippet->sampleRate > 0.0 ? snippet->sampleRate : currentSampleRate;
+    take.bars = section->bars;
+    take.recordedBpm = 0.0f;
+    take.sourceSnippetId = snippet->id;
+    take.createdAt = juce::Time::getCurrentTime();
+
+    if (static_cast<int> (section->takes.size()) >= SongStore::maxTakesPerSection)
+    {
+        const SongTake dropped = section->takes.front();
+        section->takes.erase (section->takes.begin());
+        songAudio.trashTake (songId, dropped);
+    }
+    section->takes.push_back (take);
+    section->activeTakeId = take.id;
+
+    if (! songs.upsert (updated))
+    {
+        songAudio.deleteTake (songId, take);
+        return false;
+    }
+
+    if (songPlaying.load (std::memory_order_acquire) && songPlaybackSongId == songId)
+        stopSongPlayback();
+
+    clearLastSaveError();
+    flushSongPersist();
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::deleteSongSection (const juce::String& songId,
+                                                   const juce::String& sectionId)
+{
+    const auto* existing = songs.find (songId);
+    if (existing == nullptr)
+        return false;
+
+    Song updated = *existing;
+    auto it = std::find_if (updated.sections.begin(), updated.sections.end(),
+                            [&sectionId] (const SongSection& s) { return s.id == sectionId; });
+    if (it == updated.sections.end())
+        return false;
+
+    for (const auto& take : it->takes)
+        songAudio.trashTake (songId, take);
+
+    updated.sections.erase (it);
+    if (! songs.upsert (updated))
+        return false;
+
+    if (songPlaying.load (std::memory_order_acquire) && songPlaybackSongId == songId)
+        stopSongPlayback();
+
+    clearLastSaveError();
+    flushSongPersist();
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
+    return true;
+}
+bool BluePrinterAudioProcessor::buildSongMix (const Song& song, int fromSectionIndex,
+                                              std::shared_ptr<const juce::AudioBuffer<float>>& outMix,
+                                              int64_t& outStart, juce::String& outError)
+{
+    outMix.reset();
+    outStart = 0;
+    outError.clear();
+
+    if (currentSampleRate <= 0.0 || song.sections.empty())
+    {
+        outError = "The song has no sections.";
+        return false;
+    }
+
+    const auto bar = LooperGrid::computeFixedLengthSamples (
+        1, currentSampleRate, song.bpm,
+        { song.numerator, song.denominator });
+    if (bar <= 0)
+    {
+        outError = "The song tempo is not valid.";
+        return false;
+    }
+
+    int totalBars = 0;
+    for (const auto& section : song.sections)
+        totalBars += juce::jmax (1, section.bars);
+
+    const auto totalSamples = static_cast<int64_t> (totalBars) * bar;
+    const int channels = juce::jmax (1, getTotalNumOutputChannels());
+    const auto bytes = totalSamples * channels * static_cast<int64_t> (sizeof (float));
+    constexpr int64_t maxPlaybackBytes = 256LL * 1024LL * 1024LL;
+    if (bytes > maxPlaybackBytes || totalSamples <= 0
+        || totalSamples > static_cast<int64_t> ((std::numeric_limits<int>::max)()))
+    {
+        outError = "This song is too long for one-pass playback. Audition sections or export from a shorter arrangement.";
+        return false;
+    }
+
+    auto mix = std::make_shared<juce::AudioBuffer<float>> (channels, static_cast<int> (totalSamples));
+    mix->clear();
+
+    int64_t sectionStart = 0;
+    for (int index = 0; index < static_cast<int> (song.sections.size()); ++index)
+    {
+        const auto& section = song.sections[static_cast<size_t> (index)];
+        const auto sectionLength = static_cast<int64_t> (juce::jmax (1, section.bars)) * bar;
+
+        const SongTake* take = nullptr;
+        for (const auto& candidate : section.takes)
+            if (candidate.id == section.activeTakeId)
+                take = &candidate;
+
+        if (take != nullptr)
+        {
+            std::shared_ptr<juce::AudioBuffer<float>> audio;
+            double rate = 0.0;
+            std::vector<float> peaks;
+            juce::String error;
+            if (songAudio.loadTake (song.id, *take, currentSampleRate, audio, rate, peaks, error)
+                && audio != nullptr)
+            {
+                const int toCopy = static_cast<int> (juce::jmin (
+                    static_cast<int64_t> (audio->getNumSamples()), sectionLength,
+                    totalSamples - sectionStart));
+                const int copyChannels = juce::jmin (channels, audio->getNumChannels());
+                for (int ch = 0; ch < copyChannels; ++ch)
+                    mix->copyFrom (ch, static_cast<int> (sectionStart), *audio, ch, 0, toCopy);
+            }
+        }
+
+        sectionStart += sectionLength;
+    }
+
+    const int startIndex = juce::jlimit (0, static_cast<int> (song.sections.size()) - 1,
+                                         fromSectionIndex < 0 ? 0 : fromSectionIndex);
+    int64_t start = 0;
+    for (int i = 0; i < startIndex; ++i)
+        start += static_cast<int64_t> (juce::jmax (1, song.sections[static_cast<size_t> (i)].bars)) * bar;
+
+    outStart = start;
+    outMix = mix;
+    return true;
+}
+
+bool BluePrinterAudioProcessor::setSongPlaying (bool enabled, const juce::String& songId,
+                                                int fromSectionIndex, bool loopSection,
+                                                juce::String* outError)
+{
+    if (songCapture.isActive())
+    {
+        if (outError != nullptr)
+            *outError = "Stop the section capture first.";
+        return false;
+    }
+    if (! enabled)
+    {
+        stopSongPlayback();
+        return true;
+    }
+
+    const auto* song = songs.find (songId);
+    if (song == nullptr)
+    {
+        if (outError != nullptr)
+            *outError = "The song was not found.";
+        return false;
+    }
+
+    std::shared_ptr<const juce::AudioBuffer<float>> mix;
+    int64_t start = 0;
+    juce::String error;
+    if (! buildSongMix (*song, fromSectionIndex, mix, start, error))
+    {
+        if (outError != nullptr)
+            *outError = error;
+        return false;
+    }
+
+    stopSongPlayback();
+    stopPlayback();
+    takeRecorder.stopReview();
+    stopMelodyPlayback();
+    if (looper.isPlaying())
+        setLooperPlaying (false);
+    clearPracticeRunning();
+
+    const int index = juce::jlimit (0, static_cast<int> (song->sections.size()) - 1,
+                                    fromSectionIndex < 0 ? 0 : fromSectionIndex);
+    const auto bar = LooperGrid::computeFixedLengthSamples (
+        1, currentSampleRate, song->bpm,
+        { song->numerator, song->denominator });
+    const auto loopEnd = start + static_cast<int64_t> (juce::jmax (1, song->sections[static_cast<size_t> (index)].bars)) * bar;
+
+    // Publish the mix, loop bounds and start as one immutable run. The audio
+    // thread only adopts it once songRunGeneration names it and seeds its
+    // position from startSample, so an old run can never pair with the new
+    // bounds/position.
+    const auto generation = songNextRunGeneration++;
+    auto snapshot = std::make_shared<SongPlaybackSnapshot>();
+    snapshot->audio = std::move (mix);
+    snapshot->startSample = start;
+    snapshot->loopStart = start;
+    snapshot->loopEnd = loopEnd;
+    snapshot->loopSection = loopSection;
+    snapshot->generation = generation;
+    publishSongPlaybackSnapshot (std::move (snapshot));
+
+    songRunGeneration.store (generation, std::memory_order_release);
+    songLoopSection.store (loopSection, std::memory_order_release);
+    songPlayPos.store (start, std::memory_order_release);
+    songSectionIndex.store (index, std::memory_order_release);
+    songPlaybackSongId = songId;
+    metronomePosition.store (start, std::memory_order_release);
+    transportPosition.store (start, std::memory_order_release);
+
+    songPlaying.store (true, std::memory_order_release);
+    listeners.call ([](Listener& l) { l.transportChanged(); });
+    return true;
+}
+
+void BluePrinterAudioProcessor::stopSongPlayback()
+{
+    const bool wasPlaying = songPlaying.exchange (false, std::memory_order_acq_rel);
+    songPlayPos.store (0, std::memory_order_release);
+    songSectionIndex.store (-1, std::memory_order_release);
+    if (wasPlaying)
+        listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+bool BluePrinterAudioProcessor::exportSongMixdown (const juce::String& songId,
+                                                   const juce::File& target,
+                                                   juce::String& outError)
+{
+    outError.clear();
+    const auto* song = songs.find (songId);
+    if (song == nullptr)
+    {
+        outError = "The song was not found.";
+        return false;
+    }
+
+    std::shared_ptr<const juce::AudioBuffer<float>> mix;
+    int64_t start = 0;
+    if (! buildSongMix (*song, -1, mix, start, outError) || mix == nullptr)
+        return false;
+
+    if (! target.getParentDirectory().createDirectory())
+    {
+        outError = "Could not create the export folder.";
+        return false;
+    }
+
+    std::unique_ptr<juce::FileOutputStream> stream (target.createOutputStream());
+    if (stream == nullptr)
+    {
+        outError = "Could not open the export file.";
+        return false;
+    }
+
+    juce::WavAudioFormat wav;
+    auto* rawStream = stream.get();
+    std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (
+        rawStream, currentSampleRate,
+        static_cast<unsigned int> (mix->getNumChannels()), 24, {}, 0));
+    if (writer == nullptr)
+    {
+        outError = "Could not create a WAV writer.";
+        return false;
+    }
+
+    // createWriterFor takes ownership only on success; the stream
+    // unique_ptr closes it on the failure path above.
+    stream.release();
+
+    if (! writer->writeFromAudioSampleBuffer (*mix, 0, mix->getNumSamples()))
+    {
+        outError = "Could not write the mixdown.";
+        return false;
+    }
+
+    return true;
+}
 void BluePrinterAudioProcessor::pruneSongsAgainstLibrary()
 {
     std::vector<int> validIds;
@@ -4298,6 +5558,9 @@ void BluePrinterAudioProcessor::timerCallback()
     // This is the only place a removed PluginChain (or a removed slot's
     // plugin) is destroyed, so it always happens on the message thread.
     collectRetiredChains();
+    collectRetiredSongPlaybacks();
+    collectRetiredClickBuffers();
+    collectRetiredPlaybackSnippets();
 
     // Host-reported plugin delay compensation (0046): the audio thread
     // publishes the effective uniform latency; report it to the host only
@@ -4316,6 +5579,9 @@ void BluePrinterAudioProcessor::timerCallback()
     // at the target and flagged us. Finalise on the message thread so the
     // buffer trim, peak refresh, MIDI-clock update and listeners all run
     // off the audio thread.
+    if (songCapture.consumeAutoStop())
+        finaliseSongCapture (true);
+
     if (looper.consumeAutoStopPending())
         setLooperRecording (false);
 
@@ -4682,8 +5948,11 @@ void BluePrinterAudioProcessor::discardAllTakes()
 void BluePrinterAudioProcessor::setTakePlayback (bool enabled, int64_t startSample)
 {
     if (enabled)
+        stopSongPlayback();
+    if (enabled)
     {
-        if (! takeRecorder.canStartReview() || looper.isActive() || looper.isOverdubCapture())
+        if (! takeRecorder.canStartReview() || looper.isActive() || looper.isOverdubCapture()
+            || songCapture.isActive() || songCapture.getWritePos() > 0)
             return;
 
         // Take review takes over the transport: the song rehearsal stops (0066).
@@ -4774,7 +6043,8 @@ void BluePrinterAudioProcessor::analyzeTakeMelody (int)
     // The analysis walks the whole take (YIN per frame), so run it on a
     // worker and post the result back, mirroring detectSnippetKeyAndNotes.
     const double sr = getSampleRate();
-    std::thread ([this, takeId, audio, sr, generation]()
+    const auto alive = aliveToken;
+    std::thread ([this, takeId, audio, sr, generation, alive]()
     {
         MelodyAnalyzer::Result result;
         BluePrinterAudioProcessor::setCrashOp ("analyzing take melody (MelodyAnalyzer)");
@@ -4789,8 +6059,11 @@ void BluePrinterAudioProcessor::analyzeTakeMelody (int)
         }
         BluePrinterAudioProcessor::setCrashOp ("no chain operation in progress");
 
-        juce::MessageManager::callAsync ([this, takeId, generation, result]()
+        juce::MessageManager::callAsync ([this, takeId, generation, result, alive]()
         {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
             // A newer analysis (or a different take) superseded this one.
             if (generation != takeMelodyGeneration
                 || melodyAnalysingTakeId.load (std::memory_order_acquire) != takeId)
@@ -4807,11 +6080,13 @@ void BluePrinterAudioProcessor::analyzeTakeMelody (int)
 
 void BluePrinterAudioProcessor::setMelodyPlayback (bool enabled, int64_t startSample)
 {
-    if (takeRecorder.isActive() || takeRecorder.isOverdubCapture())
+    if (takeRecorder.isActive() || takeRecorder.isOverdubCapture()
+        || songCapture.isActive() || songCapture.getWritePos() > 0)
         return;
 
     if (enabled)
     {
+        stopSongPlayback();
         const int selected = takeRecorder.getSelectedTakeId();
         const auto it = takeMelodies.find (selected);
         if (it == takeMelodies.end() || it->second.notes.empty())
@@ -4845,11 +6120,13 @@ void BluePrinterAudioProcessor::setMelodyPlayback (bool enabled, int64_t startSa
 
 void BluePrinterAudioProcessor::setSnippetMelodyPlayback (int id, bool enabled, int64_t startSample)
 {
-    if (takeRecorder.isActive() || takeRecorder.isOverdubCapture())
+    if (takeRecorder.isActive() || takeRecorder.isOverdubCapture()
+        || songCapture.isActive() || songCapture.getWritePos() > 0)
         return;
 
     if (enabled)
     {
+        stopSongPlayback();
         // Copy the notes out under the library lock, then hand them to the
         // player (message thread only, so no audio-thread hazard).
         MelodyPlayer::Notes notes;
@@ -4890,6 +6167,10 @@ void BluePrinterAudioProcessor::setSnippetMelodyPlayback (int id, bool enabled, 
 void BluePrinterAudioProcessor::stopMelodyPlayback()
 {
     melodyPlayer.stop();
+    // Playback has ended: release the retained previous note list now rather
+    // than leaving it for the next setNotes() (the audio thread keeps its own
+    // strong reference, so this is safe mid-render).
+    melodyPlayer.collectRetired();
     melodySource   = MelodySource::none;
     melodySourceId = -1;
 }
@@ -4950,7 +6231,8 @@ void BluePrinterAudioProcessor::analyzeSnippetMelody (int id)
 
     listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
 
-    std::thread ([this, id, generation, audio, sampleRate]()
+    const auto alive = aliveToken;
+    std::thread ([this, id, generation, audio, sampleRate, alive]()
     {
         MelodyAnalyzer::Result result;
         BluePrinterAudioProcessor::setCrashOp ("analyzing snippet melody (MelodyAnalyzer)");
@@ -4964,8 +6246,11 @@ void BluePrinterAudioProcessor::analyzeSnippetMelody (int id)
         }
         BluePrinterAudioProcessor::setCrashOp ("no chain operation in progress");
 
-        juce::MessageManager::callAsync ([this, id, generation, result]()
+        juce::MessageManager::callAsync ([this, id, generation, result, alive]()
         {
+            if (! alive->load (std::memory_order_acquire))
+                return;
+
             // Superseded by a newer request (or the snippet was deleted).
             const auto genIt = snippetMelodyGenerations.find (id);
             if (genIt == snippetMelodyGenerations.end()
@@ -5085,7 +6370,7 @@ void BluePrinterAudioProcessor::savePendingTake()
     takeRecorder.deleteTake (id);
     if (stemCapture.getSource() == "take")
         stemCapture.clear();
-    listeners.call ([](Listener& l) { l.libraryChanged(); l.transportChanged(); });
+    listeners.call ([](Listener& l) { l.transportChanged(); });
 
     if (snippet != nullptr)
     {
@@ -5103,10 +6388,10 @@ void BluePrinterAudioProcessor::savePendingTake()
             {
                 juce::ScopedLock lock (libraryFolderLock);
                 lastSaveError = outError;
-                listeners.call ([](Listener& l) { l.libraryChanged(); });
             }
         }
     }
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
 }
 
 void BluePrinterAudioProcessor::discardPendingTake()

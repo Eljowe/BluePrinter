@@ -24,6 +24,11 @@ public:
 
     std::function<void()> onCloseRequested;
 
+    // The plugin instance this window edits. Used by rekeyVst3EditorWindows
+    // to reattach the window to its slot after a move, since the slot index
+    // (the map key) shifts while the instance itself survives.
+    juce::AudioPluginInstance* pluginPtr = nullptr;
+
     void closeButtonPressed() override
     {
         if (onCloseRequested)
@@ -168,7 +173,6 @@ juce::var snippetToVar (const Snippet& s, bool melodyAnalysing)
     }
     obj->setProperty ("melody", melodyVar);
 
-    auto* peaks = new juce::DynamicObject();
     juce::Array<juce::var> peakArray;
     peakArray.ensureStorageAllocated (static_cast<int> (s.peaks.size()));
     for (float p : s.peaks)
@@ -183,7 +187,7 @@ juce::var snippetToVar (const Snippet& s, bool melodyAnalysing)
 juce::var songToVar (const Song& song)
 {
     auto* obj = new juce::DynamicObject();
-    obj->setProperty ("version", 1);
+    obj->setProperty ("version", 2);
     obj->setProperty ("id", song.id);
     obj->setProperty ("name", song.name);
     obj->setProperty ("keyRoot", song.keyRoot);
@@ -217,6 +221,25 @@ juce::var songToVar (const Song& song)
         sectionObj->setProperty ("snippetId", section.snippetId);
         sectionObj->setProperty ("recordedBpm", static_cast<double> (section.recordedBpm));
         sectionObj->setProperty ("recordedBars", section.recordedBars);
+        sectionObj->setProperty ("activeTakeId", section.activeTakeId);
+
+        juce::Array<juce::var> takes;
+        for (const auto& take : section.takes)
+        {
+            auto* takeObj = new juce::DynamicObject();
+            takeObj->setProperty ("id", take.id);
+            takeObj->setProperty ("file", take.file);
+            takeObj->setProperty ("lengthSamples", static_cast<double> (take.lengthSamples));
+            takeObj->setProperty ("sampleRate", take.sampleRate);
+            takeObj->setProperty ("durationSeconds",
+                                  take.sampleRate > 0.0 ? take.lengthSamples / take.sampleRate : 0.0);
+            takeObj->setProperty ("bars", take.bars);
+            takeObj->setProperty ("recordedBpm", static_cast<double> (take.recordedBpm));
+            takeObj->setProperty ("sourceSnippetId", take.sourceSnippetId);
+            takeObj->setProperty ("createdAt", take.createdAt.toISO8601 (true));
+            takes.add (juce::var (takeObj));
+        }
+        sectionObj->setProperty ("takes", juce::var (takes));
         sections.add (juce::var (sectionObj));
     }
 
@@ -259,6 +282,31 @@ Song songFromVar (const juce::var& value)
             section.snippetId = static_cast<int> (sectionObj->getProperty ("snippetId"));
             section.recordedBpm = static_cast<float> (static_cast<double> (sectionObj->getProperty ("recordedBpm")));
             section.recordedBars = static_cast<int> (sectionObj->getProperty ("recordedBars"));
+            section.activeTakeId = sectionObj->getProperty ("activeTakeId").toString();
+            if (const auto* takes = sectionObj->getProperty ("takes").getArray())
+            {
+                for (const auto& takeValue : *takes)
+                {
+                    const auto* takeObj = takeValue.getDynamicObject();
+                    if (takeObj == nullptr)
+                        continue;
+
+                    SongTake take;
+                    take.id = takeObj->getProperty ("id").toString();
+                    take.file = takeObj->getProperty ("file").toString();
+                    take.lengthSamples = static_cast<int64_t> (
+                        static_cast<double> (takeObj->getProperty ("lengthSamples")));
+                    take.sampleRate = static_cast<double> (takeObj->getProperty ("sampleRate"));
+                    take.bars = static_cast<int> (takeObj->getProperty ("bars"));
+                    take.recordedBpm = static_cast<float> (
+                        static_cast<double> (takeObj->getProperty ("recordedBpm")));
+                    take.sourceSnippetId = static_cast<int> (takeObj->getProperty ("sourceSnippetId"));
+                    const auto createdAt = takeObj->getProperty ("createdAt").toString();
+                    if (createdAt.isNotEmpty())
+                        take.createdAt = juce::Time::fromISO8601 (createdAt);
+                    section.takes.push_back (std::move (take));
+                }
+            }
 
             if (const auto* chords = sectionObj->getProperty ("chords").getArray())
             {
@@ -300,7 +348,23 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                 relativePath = "/index.html";
 
             relativePath = relativePath.fromFirstOccurrenceOf("/", false, false);
+
+            // Never serve anything outside distRoot: reject traversal, absolute
+            // paths, Windows drive/UNC syntax and URL-encoded separators/dots
+            // before touching the filesystem.
+            const bool hasEncodedTraversal = relativePath.containsIgnoreCase("%2e")
+                                          || relativePath.containsIgnoreCase("%2f")
+                                          || relativePath.containsIgnoreCase("%5c");
+            if (relativePath.contains("..")
+                || relativePath.contains("\\")
+                || relativePath.contains(":")
+                || relativePath.startsWith("/")
+                || hasEncodedTraversal)
+                return std::nullopt;
+
             auto targetFile = distRoot.getChildFile(relativePath);
+            if (!targetFile.isAChildOf(distRoot))
+                return std::nullopt;
 
             if (!targetFile.existsAsFile())
                 return std::nullopt;
@@ -717,10 +781,91 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                         owner->sendNotification ("Could not save the song — a name is required.", "error");
             }
         })
-        .withEventListener(BluePrinterWebViewEditor::frontendDeleteSongEvent, [&processor](juce::var data)
+        .withEventListener(BluePrinterWebViewEditor::frontendSaveSongNowEvent, [&processor, owner](juce::var)
+        {
+            processor.saveSongNow();
+            if (owner != nullptr)
+                owner->sendNotification ("Song saved.", "info");
+        })        .withEventListener(BluePrinterWebViewEditor::frontendDeleteSongEvent, [&processor](juce::var data)
         {
             if (auto* obj = data.getDynamicObject())
                 processor.deleteSong (obj->getProperty ("id").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendStartSongCaptureEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.startSongCapture (obj->getProperty ("songId").toString(),
+                                            obj->getProperty ("sectionId").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendStopSongCaptureEvent, [&processor](juce::var)
+        {
+            processor.stopSongCapture();
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendCancelSongCaptureEvent, [&processor](juce::var)
+        {
+            processor.cancelSongCapture();
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendSetSongTakeActiveEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.setSongTakeActive (obj->getProperty ("songId").toString(),
+                                             obj->getProperty ("sectionId").toString(),
+                                             obj->getProperty ("takeId").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendDeleteSongTakeEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.deleteSongTake (obj->getProperty ("songId").toString(),
+                                          obj->getProperty ("sectionId").toString(),
+                                          obj->getProperty ("takeId").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendImportSongTakeEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.importSongTake (obj->getProperty ("songId").toString(),
+                                          obj->getProperty ("sectionId").toString(),
+                                          static_cast<int> (obj->getProperty ("snippetId")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendDeleteSongSectionEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.deleteSongSection (obj->getProperty ("songId").toString(),
+                                             obj->getProperty ("sectionId").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendPlaySongEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                const int from = obj->getProperty ("fromSectionIndex").isVoid()
+                    ? -1 : static_cast<int> (obj->getProperty ("fromSectionIndex"));
+                juce::String error;
+                if (! processor.setSongPlaying (true,
+                                                obj->getProperty ("songId").toString(),
+                                                from,
+                                                static_cast<bool> (obj->getProperty ("loopSection")),
+                                                &error)
+                    && owner != nullptr)
+                    owner->sendNotification (error, "error");
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendStopSongEvent, [&processor](juce::var)
+        {
+            processor.stopSongPlayback();
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendExportSongEvent, [owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                if (owner != nullptr)
+                    owner->handleExportSong (obj->getProperty ("songId").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendOpenSongFolderEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                const auto folder = processor.getSongFolder (obj->getProperty ("songId").toString());
+                if (folder.isDirectory())
+                    folder.startAsProcess();
+            }
         })
         .withEventListener(BluePrinterWebViewEditor::frontendSetMetronomeEvent, [&processor](juce::var data)
         {
@@ -1220,7 +1365,16 @@ BluePrinterWebViewEditor::BluePrinterWebViewEditor(BluePrinterAudioProcessor& p)
     if (savedWidth <= 0)
         savedWidth = designWidth;
     savedWidth = juce::jlimit (minDesignWidth, maxDesignWidth, savedWidth);
-    setSize (savedWidth, juce::roundToInt (static_cast<double> (savedWidth) / designAspect));
+    const auto savedHeight = juce::roundToInt (static_cast<double> (savedWidth) / designAspect);
+    setSize (savedWidth, savedHeight);
+
+    if (webViewRequested && juce::JUCEApplicationBase::isStandaloneApp())
+    {
+        splashRestoreWidth  = savedWidth;
+        splashRestoreHeight = savedHeight;
+        splashWindowMinExitMs = juce::Time::currentTimeMillis() + 950;
+        splashWindowArmed = true;
+    }
 }
 
 BluePrinterWebViewEditor::~BluePrinterWebViewEditor()
@@ -1292,54 +1446,215 @@ void BluePrinterWebViewEditor::revealWebView()
     repaint();
 }
 
-// Native startup splash, matching the React SplashScreen's "starting" state
-// (paper, ink, a thick bordered progress rule). It paints while the WebView2
-// page is booting — before React can render anything — so the cold-start gap
-// shows a branded, responsive-looking surface instead of a blank window.
+// Native startup splash, matching the React SplashScreen's framed Studio Boot
+// Plate (warm paper, 1px ink frame, 4-color Swiss/Braun zone stripe, cobalt
+// progress sweep). It paints while WebView2 cold-starts — before React mounts.
 void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
 {
-    const auto paper = juce::Colour (0xfff1eee6);
-    const auto panel = juce::Colour (0xfffbfaf6);
-    const auto ink   = juce::Colour (0xff101010);
-    const auto ink3  = juce::Colour (0xff6e6d66);
+    const auto paper   = juce::Colour (0xffefece4);
+    const auto panel   = juce::Colour (0xfffaf9f5);
+    const auto ink     = juce::Colour (0xff141413);
+    const auto ink3    = juce::Colour (0xff64635c);
+    const auto lineSft = juce::Colour (0xffd4cfc2);
+    const auto cobalt  = juce::Colour (0xff0033ff);
+    const auto crimson = juce::Colour (0xffd91e18);
+    const auto teal    = juce::Colour (0xff0f766e);
+    const auto ochre   = juce::Colour (0xffb45309);
 
     const auto bounds = getLocalBounds().toFloat();
     g.fillAll (paper);
 
-    auto content = bounds.reduced (48.0f);
+    const bool compactPopup = bounds.getWidth() <= 540.0f;
+    auto card = compactPopup
+        ? bounds
+        : juce::Rectangle<float> (0.0f, 0.0f,
+                                  juce::jmin (500.0f, bounds.getWidth() - 48.0f),
+                                  juce::jmin (236.0f, bounds.getHeight() - 48.0f))
+              .withCentre (bounds.getCentre());
 
-    // Masthead: wordmark above a thick rule.
-    auto masthead = content.removeFromTop (46.0f);
-    g.setColour (ink);
-    g.setFont (juce::Font (juce::FontOptions (20.0f)));
-    g.drawText ("BluePrinter", masthead.withTrimmedBottom (14.0f),
-                juce::Justification::centredLeft, false);
-    g.fillRect (masthead.getX(), masthead.getBottom() - 3.0f, masthead.getWidth(), 3.0f);
+    if (! compactPopup)
+    {
+        g.setColour (ink);
+        g.fillRect (card.translated (4.0f, 4.0f));
+    }
 
-    // Headline + status, echoing the React splash copy.
-    content.removeFromTop (40.0f);
-    g.setColour (ink);
-    g.setFont (juce::Font (juce::FontOptions (34.0f)));
-    g.drawText ("Warming up the signal path", content.removeFromTop (46.0f),
-                juce::Justification::centredLeft, false);
-    g.setColour (ink3);
-    g.setFont (juce::Font (juce::FontOptions (16.0f)));
-    g.drawText ("starting up", content.removeFromTop (26.0f),
-                juce::Justification::centredLeft, false);
-
-    // Progress rule: bordered track with an indeterminate ink sweep.
-    auto rule = bounds.reduced (48.0f).removeFromBottom (16.0f);
-    g.setColour (ink);
-    g.drawRect (rule, 2.0f);
-
-    auto track = rule.reduced (2.0f);
     g.setColour (panel);
-    g.fillRect (track);
+    g.fillRect (card);
 
-    const float inkWidth = track.getWidth() * 0.4f;
-    const float x = track.getX() + (track.getWidth() + inkWidth) * splashPhase - inkWidth;
+    // 4-color Swiss/Braun top zone stripe (Cobalt, Crimson, Teal, Ochre).
+    auto zoneBar = card.removeFromTop (4.0f);
+    const float w = zoneBar.getWidth();
+    const float wCobalt  = w * (2.0f / 5.4f);
+    const float wCrimson = w * (1.2f / 5.4f);
+    const float wTeal    = w * (1.2f / 5.4f);
+    g.setColour (cobalt);
+    g.fillRect (zoneBar.removeFromLeft (wCobalt));
+    g.setColour (crimson);
+    g.fillRect (zoneBar.removeFromLeft (wCrimson));
+    g.setColour (teal);
+    g.fillRect (zoneBar.removeFromLeft (wTeal));
+    g.setColour (ochre);
+    g.fillRect (zoneBar);
+
     g.setColour (ink);
+    g.fillRect (card.removeFromTop (1.0f));
+
+    // Header band: BLUEPRINTER left, TAKE · LOOP · SONG right.
+    auto header = card.removeFromTop (46.0f);
+    g.setColour (paper);
+    g.fillRect (header);
+    auto headerInner = header.reduced (20.0f, 0.0f);
+    g.setColour (ink);
+    g.setFont (juce::Font (juce::FontOptions (15.0f).withStyle ("Bold")));
+    g.drawText ("BLUEPRINTER", headerInner, juce::Justification::centredLeft, false);
+    g.setColour (ink3);
+    g.setFont (juce::Font (juce::FontOptions (10.5f).withStyle ("Bold")));
+    g.drawText ("TAKE  ·  LOOP  ·  SONG", headerInner, juce::Justification::centredRight, false);
+
+    g.setColour (lineSft);
+    g.fillRect (card.removeFromTop (1.0f));
+
+    // Footer band (bottom 54px): 8px bordered progress bar + mono meta labels.
+    auto footer = card.removeFromBottom (54.0f);
+    g.setColour (lineSft);
+    g.fillRect (card.removeFromBottom (1.0f));
+
+    g.setColour (paper);
+    g.fillRect (footer);
+    auto footerInner = footer.reduced (20.0f, 12.0f);
+    auto rule = footerInner.removeFromTop (8.0f);
+    g.setColour (panel);
+    g.fillRect (rule);
+    g.setColour (ink);
+    g.drawRect (rule, 1.0f);
+
+    auto track = rule.reduced (1.0f);
+    g.saveState();
+    g.reduceClipRegion (track.toNearestInt());
+    const float inkWidth = track.getWidth() * 0.36f;
+    const float x = track.getX() + (track.getWidth() + inkWidth) * splashPhase - inkWidth;
+    g.setColour (cobalt);
     g.fillRect (juce::Rectangle<float> (x, track.getY(), inkWidth, track.getHeight()));
+    g.restoreState();
+
+    footerInner.removeFromTop (6.0f);
+    g.setColour (ink3);
+    g.setFont (juce::Font (juce::FontOptions (10.5f).withStyle ("Bold")));
+    g.drawText ("INITIALIZING", footerInner, juce::Justification::centredLeft, false);
+    g.drawText ("CONNECTING...", footerInner, juce::Justification::centredRight, false);
+
+    // Body: STARTING BLUEPRINTER + INITIALIZING AUDIO ENGINE.
+    auto body = card.reduced (20.0f, 14.0f);
+    g.setColour (ink);
+    g.setFont (juce::Font (juce::FontOptions (22.0f).withStyle ("Bold")));
+    g.drawText ("STARTING BLUEPRINTER", body.removeFromTop (30.0f),
+                juce::Justification::centredLeft, false);
+    body.removeFromTop (4.0f);
+    g.setColour (ink3);
+    g.setFont (juce::Font (juce::FontOptions (11.5f).withStyle ("Bold")));
+    g.drawText ("INITIALIZING AUDIO ENGINE", body.removeFromTop (18.0f),
+                juce::Justification::centredLeft, false);
+
+    // Outer 1px frame over the whole boot plate.
+    const auto outerFrame = compactPopup
+        ? bounds
+        : juce::Rectangle<float> (0.0f, 0.0f,
+                                  juce::jmin (500.0f, bounds.getWidth() - 48.0f),
+                                  juce::jmin (236.0f, bounds.getHeight() - 48.0f))
+              .withCentre (bounds.getCentre());
+    g.setColour (ink);
+    g.drawRect (outerFrame, 1.0f);
+}
+
+void BluePrinterWebViewEditor::enterSplashWindowMode()
+{
+    if (! splashWindowArmed || splashWindowMode)
+        return;
+
+    auto* window = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent());
+    if (window == nullptr)
+        return;
+
+    splashWindowArmed = false;
+    savedUsingNativeTitleBar = window->isUsingNativeTitleBar();
+    savedTitleBarHeight      = window->getTitleBarHeight();
+
+    auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* display = displays.getDisplayForRect (window->getScreenBounds());
+    if (display == nullptr)
+        display = displays.getPrimaryDisplay();
+
+    constexpr int splashW = 500;
+    constexpr int splashH = 264;
+
+    if (auto* c = getConstrainer())
+    {
+        c->setSizeLimits (splashW, splashH, 100000, 100000);
+        c->setFixedAspectRatio (0.0);
+    }
+    if (auto* wc = window->getConstrainer())
+    {
+        wc->setSizeLimits (splashW, splashH, 100000, 100000);
+        wc->setFixedAspectRatio (0.0);
+    }
+
+    applyingWindowLayout = true;
+    window->setUsingNativeTitleBar (false);
+    window->setTitleBarHeight (0);
+    setSize (splashW, splashH);
+    window->setContentComponentSize (splashW, splashH);
+    if (display != nullptr)
+    {
+        const auto area = display->userArea;
+        window->setTopLeftPosition (area.getCentreX() - window->getWidth() / 2,
+                                    area.getCentreY() - window->getHeight() / 2);
+    }
+    applyingWindowLayout = false;
+    editorSizePersistPending = false;
+    splashWindowMode = true;
+}
+
+void BluePrinterWebViewEditor::exitSplashWindowMode()
+{
+    if (! splashWindowMode)
+        return;
+
+    splashWindowMode = false;
+    auto* window = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent());
+    if (window == nullptr)
+        return;
+
+    auto& displays = juce::Desktop::getInstance().getDisplays();
+    const auto* display = displays.getDisplayForRect (window->getScreenBounds());
+    if (display == nullptr)
+        display = displays.getPrimaryDisplay();
+
+    applyingWindowLayout = true;
+    window->setUsingNativeTitleBar (savedUsingNativeTitleBar);
+    window->setTitleBarHeight (savedTitleBarHeight);
+    window->setTitleBarButtonsRequired (juce::DocumentWindow::allButtons, false);
+    window->setResizable (true, false);
+    relaxEditorSizeLimits();
+    if (auto* wc = window->getConstrainer())
+    {
+        wc->setSizeLimits (minDesignWidth, minDesignHeight, 100000, 100000);
+        wc->setFixedAspectRatio (0.0);
+    }
+    setSize (splashRestoreWidth, splashRestoreHeight);
+    window->setContentComponentSize (splashRestoreWidth, splashRestoreHeight);
+    if (display != nullptr)
+    {
+        const auto area = display->userArea;
+        const int x = juce::jlimit (area.getX(),
+                                    juce::jmax (area.getX(), area.getRight() - window->getWidth()),
+                                    area.getCentreX() - window->getWidth() / 2);
+        const int y = juce::jlimit (area.getY(),
+                                    juce::jmax (area.getY(), area.getBottom() - window->getHeight()),
+                                    area.getCentreY() - window->getHeight() / 2);
+        window->setTopLeftPosition (x, y);
+    }
+    applyingWindowLayout = false;
+    editorSizePersistPending = false;
 }
 
 void BluePrinterWebViewEditor::resized()
@@ -1351,7 +1666,9 @@ void BluePrinterWebViewEditor::resized()
     // maximised (or applying the maximise/restore layout) the bounds are
     // transient: committing them would make the next launch open at the
     // full screen size.
-    if (! maximised && ! applyingWindowLayout && getWidth() > 0 && getHeight() > 0)
+    const auto* topWindow = dynamic_cast<juce::DocumentWindow*> (getTopLevelComponent());
+    const bool nativeMaximised = (topWindow != nullptr && topWindow->isFullScreen());
+    if (! splashWindowMode && ! maximised && ! nativeMaximised && ! applyingWindowLayout && getWidth() > 0 && getHeight() > 0)
     {
         pendingEditorWidth  = getWidth();
         pendingEditorHeight = getHeight();
@@ -1375,9 +1692,14 @@ void BluePrinterWebViewEditor::flushEditorSizePersist()
 
 juce::String BluePrinterWebViewEditor::resolveWebUiUrl() const
 {
+   #if JUCE_DEBUG
+    // Debug-only developer override: point the WebView at a Vite dev
+    // server. Never compiled into a release build, where an environment
+    // variable must not be able to redirect the UI to an arbitrary URL.
     auto overrideUrl = juce::SystemStats::getEnvironmentVariable("BLUEPRINTER_WEB_UI_URL", {});
     if (overrideUrl.isNotEmpty())
         return overrideUrl;
+   #endif
 
     auto distRoot = getWebUiDistRoot();
     if (distRoot.isDirectory())
@@ -1420,6 +1742,12 @@ void BluePrinterWebViewEditor::handleAsyncUpdate()
 
 void BluePrinterWebViewEditor::timerCallback()
 {
+    // Standalone borderless splash popup lifecycle: enter on the first tick
+    // once attached to the top-level DocumentWindow, and restore full chrome
+    // + saved size as soon as the WebView is ready and plugin restore finishes.
+    if (splashWindowArmed)
+        enterSplashWindowMode();
+
     // Native startup splash: animate the ink sweep, and reveal the WebView
     // on the fallback deadline if the page never reported load (so a load
     // failure can't strand the splash forever).
@@ -1432,6 +1760,13 @@ void BluePrinterWebViewEditor::timerCallback()
 
         if (juce::Time::currentTimeMillis() >= webViewRevealDeadline)
             revealWebView();
+    }
+
+    if (splashWindowMode && webViewRevealed
+        && ! audioProcessor.isChainRestoreInProgress()
+        && juce::Time::currentTimeMillis() >= splashWindowMinExitMs)
+    {
+        exitSplashWindowMode();
     }
 
     // Throttled push: always push transport so the meter / timecode moves.
@@ -1641,6 +1976,23 @@ juce::var BluePrinterWebViewEditor::makeTransportSnapshot() const
     // Song rehearsal (0066): the click-only transport and its beat position.
     obj->setProperty ("practiceRunning",  audioProcessor.isPracticeRunning());
     obj->setProperty ("practicePosition", static_cast<double> (audioProcessor.getMetronomePosition()));
+    // Song v2 (0068): whole-song playback + in-tab section capture state.
+    obj->setProperty ("songPlaying", audioProcessor.isSongPlaying());
+    obj->setProperty ("songPosition", static_cast<double> (audioProcessor.getSongPosition()));
+    obj->setProperty ("songSectionIndex", audioProcessor.getSongSectionIndex());
+    obj->setProperty ("songLoopSection", audioProcessor.isSongLoopSection());
+    {
+        auto* capture = new juce::DynamicObject();
+        capture->setProperty ("active", audioProcessor.isSongCapturing());
+        capture->setProperty ("preRoll", audioProcessor.isSongCapturePreRoll());
+        capture->setProperty ("phase", audioProcessor.isSongCapturePreRoll() ? "countin"
+                                             : audioProcessor.isSongCapturing() ? "recording" : "idle");
+        capture->setProperty ("bar", audioProcessor.getSongCaptureBar());
+        capture->setProperty ("countInBeat", audioProcessor.getSongCaptureCountInBeat());
+        capture->setProperty ("songId", audioProcessor.getSongCaptureSongId());
+        capture->setProperty ("sectionId", audioProcessor.getSongCaptureSectionId());
+        obj->setProperty ("songCapture", juce::var (capture));
+    }
     obj->setProperty ("takePending",  audioProcessor.isTakePending());
     obj->setProperty ("takeLength",   static_cast<double> (audioProcessor.getTakeLength()));
     obj->setProperty ("takePlaying",  audioProcessor.isTakePlaying());
@@ -1796,6 +2148,43 @@ void BluePrinterWebViewEditor::handleSaveSnippet(const juce::var& data)
     }
 }
 
+void BluePrinterWebViewEditor::handleExportSong(const juce::String& songId)
+{
+    auto start = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+    const auto songs = audioProcessor.getSongs();
+    juce::String name = "Song mix";
+    for (const auto& song : songs)
+        if (song.id == songId)
+            name = song.name;
+    name = name.retainCharacters ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -_");
+    if (name.trim().isEmpty())
+        name = "Song mix";
+
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Export song mixdown", start.getChildFile (name + ".wav"), "*.wav");
+
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (juce::FileBrowserComponent::saveMode
+                                        | juce::FileBrowserComponent::canSelectFiles
+                                        | juce::FileBrowserComponent::warnAboutOverwriting,
+        [safeThis, songId] (const juce::FileChooser& chooser)
+        {
+            if (safeThis == nullptr)
+                return;
+            auto file = chooser.getResult();
+            safeThis->activeFileChooser.reset();
+            if (file == juce::File())
+                return;
+            if (! file.hasFileExtension ("wav"))
+                file = file.withFileExtension (".wav");
+
+            juce::String error;
+            if (! safeThis->audioProcessor.exportSongMixdown (songId, file, error))
+                safeThis->sendNotification (error, "error");
+            else
+                safeThis->sendNotification ("Song mixdown exported.", "info");
+        });
+}
 void BluePrinterWebViewEditor::handleSaveLoop()
 {
     // One-click save to the library folder, mirroring the take recorder:
@@ -1834,10 +2223,13 @@ void BluePrinterWebViewEditor::handleImportAudio()
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::canSelectMultipleItems;
 
-    activeFileChooser->launchAsync (flags, [this](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         const auto results = chooser.getResults();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
 
         if (results.isEmpty())
             return;
@@ -1848,7 +2240,7 @@ void BluePrinterWebViewEditor::handleImportAudio()
         for (const auto& file : results)
         {
             juce::String error;
-            if (audioProcessor.importAudioFile (file, error) >= 0)
+            if (safeThis->audioProcessor.importAudioFile (file, error) >= 0)
             {
                 ++imported;
             }
@@ -1861,13 +2253,13 @@ void BluePrinterWebViewEditor::handleImportAudio()
         }
 
         if (imported > 0 && skipped == 0)
-            sendNotification ("Imported " + juce::String (imported)
+            safeThis->sendNotification ("Imported " + juce::String (imported)
                                   + (imported == 1 ? " file." : " files."), "ok");
         else if (imported > 0)
-            sendNotification ("Imported " + juce::String (imported) + ", skipped "
+            safeThis->sendNotification ("Imported " + juce::String (imported) + ", skipped "
                                   + juce::String (skipped) + ". " + firstError, "info");
         else
-            sendNotification ("Import failed: "
+            safeThis->sendNotification ("Import failed: "
                                   + (firstError.isNotEmpty() ? firstError
                                                              : juce::String ("no files selected.")), "error");
     });
@@ -1959,14 +2351,17 @@ void BluePrinterWebViewEditor::saveSnippetWithDialog(int snippetId, const juce::
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
 
-    activeFileChooser->launchAsync (flags, [this, snippetId](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, snippetId](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         auto result = chooser.getResult();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
 
         if (result == juce::File())
         {
-            sendNotification ("Save cancelled.", "info");
+            safeThis->sendNotification ("Save cancelled.", "info");
             return;
         }
 
@@ -1978,23 +2373,23 @@ void BluePrinterWebViewEditor::saveSnippetWithDialog(int snippetId, const juce::
             target = target.withFileExtension (".wav");
 
         auto folder = target.getParentDirectory();
-        auto snippet = audioProcessor.getLibrary().findById (snippetId);
+        auto snippet = safeThis->audioProcessor.getLibrary().findById (snippetId);
         if (snippet == nullptr)
         {
-            sendNotification ("Snippet no longer exists.", "error");
+            safeThis->sendNotification ("Snippet no longer exists.", "error");
             return;
         }
 
         juce::String outPath, outError;
-        if (audioProcessor.getLibrary().saveSnippetToFolder (*snippet, folder, outPath, outError))
+        if (safeThis->audioProcessor.getLibrary().saveSnippetToFolder (*snippet, folder, outPath, outError))
         {
-            audioProcessor.getLibrary().markSaved (snippetId, outPath);
-            audioProcessor.setLibraryFolder (folder);
-            sendNotification ("Saved snippet to " + outPath, "ok");
+            safeThis->audioProcessor.getLibrary().markSaved (snippetId, outPath);
+            safeThis->audioProcessor.setLibraryFolder (folder);
+            safeThis->sendNotification ("Saved snippet to " + outPath, "ok");
         }
         else
         {
-            sendNotification ("Save failed: " + outError, "error");
+            safeThis->sendNotification ("Save failed: " + outError, "error");
         }
     });
 }
@@ -2033,14 +2428,17 @@ void BluePrinterWebViewEditor::exportSnippetWithDialog(int snippetId, const juce
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
 
-    activeFileChooser->launchAsync (flags, [this, snippetId](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, snippetId](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         auto result = chooser.getResult();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
 
         if (result == juce::File())
         {
-            sendNotification ("Export cancelled.", "info");
+            safeThis->sendNotification ("Export cancelled.", "info");
             return;
         }
 
@@ -2053,10 +2451,10 @@ void BluePrinterWebViewEditor::exportSnippetWithDialog(int snippetId, const juce
         // Export is a finished file, so the non-destructive snippet gain is
         // baked in here (unlike the library save, which stays at unity).
         juce::String error;
-        if (audioProcessor.exportSnippetToFile (snippetId, target, true, error))
-            sendNotification ("Exported to " + target.getFullPathName(), "ok");
+        if (safeThis->audioProcessor.exportSnippetToFile (snippetId, target, true, error))
+            safeThis->sendNotification ("Exported to " + target.getFullPathName(), "ok");
         else
-            sendNotification ("Export failed: " + error, "error");
+            safeThis->sendNotification ("Export failed: " + error, "error");
     });
 }
 
@@ -2102,14 +2500,17 @@ void BluePrinterWebViewEditor::exportStemsWithDialog(const juce::String& source,
                | juce::FileBrowserComponent::canSelectFiles
                | juce::FileBrowserComponent::warnAboutOverwriting;
 
-    activeFileChooser->launchAsync (flags, [this, source](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, source](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         auto result = chooser.getResult();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
 
         if (result == juce::File())
         {
-            sendNotification ("Export cancelled.", "info");
+            safeThis->sendNotification ("Export cancelled.", "info");
             return;
         }
 
@@ -2120,16 +2521,16 @@ void BluePrinterWebViewEditor::exportStemsWithDialog(const juce::String& source,
             target = target.withFileExtension (".wav");
 
         juce::String error;
-        if (audioProcessor.exportStems (source, target, error))
+        if (safeThis->audioProcessor.exportStems (source, target, error))
         {
             auto message = "Exported stems to " + target.getParentDirectory().getFullPathName();
             if (error.isNotEmpty())
                 message << " (some failed: " << error << ")";
-            sendNotification (message, error.isEmpty() ? "ok" : "error");
+            safeThis->sendNotification (message, error.isEmpty() ? "ok" : "error");
         }
         else
         {
-            sendNotification ("Stem export failed: " + error, "error");
+            safeThis->sendNotification ("Stem export failed: " + error, "error");
         }
     });
 }
@@ -2145,17 +2546,20 @@ void BluePrinterWebViewEditor::pickLibraryFolder(const juce::File& startingFolde
     auto flags = juce::FileBrowserComponent::openMode
                | juce::FileBrowserComponent::canSelectDirectories;
 
-    activeFileChooser->launchAsync (flags, [this](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         auto result = chooser.getResult();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
         if (result == juce::File())
         {
-            sendNotification ("Folder selection cancelled.", "info");
+            safeThis->sendNotification ("Folder selection cancelled.", "info");
             return;
         }
-        audioProcessor.setLibraryFolder (result);
-        sendNotification ("Library folder set to " + result.getFullPathName(), "ok");
+        safeThis->audioProcessor.setLibraryFolder (result);
+        safeThis->sendNotification ("Library folder set to " + result.getFullPathName(), "ok");
     });
 }
 
@@ -2174,17 +2578,20 @@ void BluePrinterWebViewEditor::pickLibraryFolderThenSave(int pendingSnippetId)
     auto flags = juce::FileBrowserComponent::openMode
                | juce::FileBrowserComponent::canSelectDirectories;
 
-    activeFileChooser->launchAsync (flags, [this, pendingSnippetId](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, pendingSnippetId](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         auto folder = chooser.getResult();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
         if (folder == juce::File())
         {
-            sendNotification ("Folder selection cancelled.", "info");
+            safeThis->sendNotification ("Folder selection cancelled.", "info");
             return;
         }
-        audioProcessor.setLibraryFolder (folder);
-        saveSnippetWithDialog (pendingSnippetId, folder);
+        safeThis->audioProcessor.setLibraryFolder (folder);
+        safeThis->saveSnippetWithDialog (pendingSnippetId, folder);
     });
 }
 
@@ -2235,12 +2642,28 @@ void BluePrinterWebViewEditor::openVst3Editor (const juce::String& chain, int sl
                                                       juce::Colours::darkgrey,
                                                       true,  // has close button
                                                       true); // has title bar
+    window->pluginPtr = plugin;
     // The native X button must clean up the right editor-window map
     // entry. Without this the window just hides, the map keeps a
-    // stale unique_ptr, and the next "Edit" click is a no-op.
-    window->onCloseRequested = [this, chain, slotIndex]()
+    // stale unique_ptr, and the next "Edit" click is a no-op. The
+    // window's *current* key is resolved at close time rather than
+    // captured here: a slot move re-keys the map (rekeyVst3EditorWindows),
+    // so a captured slotIndex could point at the wrong slot.
+    auto* windowPtr = static_cast<juce::DialogWindow*> (window.get());
+    window->onCloseRequested = [this, chain, windowPtr]()
     {
-        closeVst3Editor (chain, slotIndex, true);
+        const auto chainIt = editorWindows.find (chain);
+        if (chainIt == editorWindows.end())
+            return;
+        auto& windowMap = chainIt->second;
+        for (auto it = windowMap.begin(); it != windowMap.end(); ++it)
+        {
+            if (it->second.get() == windowPtr)
+            {
+                closeVst3Editor (chain, it->first, true);
+                return;
+            }
+        }
     };
     window->setContentOwned (editor.release(), true);
     window->centreWithSize (window->getContentComponent()->getWidth(),
@@ -2283,31 +2706,34 @@ void BluePrinterWebViewEditor::rekeyVst3EditorWindows()
 {
     // Re-key every chain's editor map so a slot that was moved stays
     // attached to its window. The plugin instance survives the move
-    // (the move just shifts the slot index), so the AudioProcessorEditor
-    // the window owns is still valid — we just need to update the map
-    // key so emitVst3ChainSnapshot reports the right openEditors list
-    // and the "Close" button stays on the same row the user dragged.
+    // (the move just shifts the slot index), so we match each window's
+    // stored plugin pointer against the chain's current slots instead of
+    // looking up the old key's path — by now that path belongs to a
+    // different slot, so it would resolve to the wrong index.
     for (auto& chainEntry : editorWindows)
     {
         auto* chain = audioProcessor.getChainById (chainEntry.first);
         auto& windowMap = chainEntry.second;
-        if (chain == nullptr || windowMap.empty())
+        if (chain == nullptr)
         {
             // Chain gone: drop any lingering windows.
-            if (chain == nullptr)
-                windowMap.clear();
+            windowMap.clear();
             continue;
         }
+        if (windowMap.empty())
+            continue;
+
         std::map<int, std::unique_ptr<juce::DialogWindow>> rebuilt;
         for (auto& entry : windowMap)
         {
-            const juce::String oldPath = chain->getSlotPath (entry.first);
+            auto* window = static_cast<Vst3EditorWindow*> (entry.second.get());
+            auto* plugin = window != nullptr ? window->pluginPtr : nullptr;
             int newIndex = -1;
-            if (oldPath.isNotEmpty())
+            if (plugin != nullptr)
             {
                 for (int i = 0; i < chain->getNumPlugins(); ++i)
                 {
-                    if (chain->getSlotPath (i) == oldPath)
+                    if (chain->getPlugin (i) == plugin)
                     {
                         newIndex = i;
                         break;
@@ -2316,7 +2742,7 @@ void BluePrinterWebViewEditor::rekeyVst3EditorWindows()
             }
             if (newIndex >= 0)
                 rebuilt[newIndex] = std::move (entry.second);
-            // If the path is gone (e.g. the slot was removed) the
+            // If the plugin is gone (slot removed / instance replaced) the
             // unique_ptr drops here, closing the window.
         }
         windowMap = std::move (rebuilt);
@@ -2947,13 +3373,16 @@ void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const
     // suspect for the next launch's quarantine.
     audioProcessor.notifyPluginLoadStarting (vst3File.getFileName());
     constexpr int kLoadTimeoutMs = 10000;
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
     target->addPluginAsync (
         vst3File, kLoadTimeoutMs,
-        [this, vst3File](int slotIndex,
-                         const juce::String& name,
-                         const juce::String& error,
-                         bool timedOut)
+        [safeThis, vst3File](int slotIndex,
+                             const juce::String& name,
+                             const juce::String& error,
+                             bool timedOut)
         {
+            if (safeThis == nullptr)
+                return;
             if (timedOut)
             {
                 // The worker thread may still be creating the instance
@@ -2964,9 +3393,9 @@ void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const
                 payload->setProperty ("name",   vst3File.getFileName());
                 payload->setProperty ("error",  error);
                 payload->setProperty ("timedOut", true);
-                webView.emitEventIfBrowserIsVisible (
+                safeThis->webView.emitEventIfBrowserIsVisible (
                     juce::Identifier (backendVst3LoadFailedEvent), juce::var (payload));
-                sendNotification ("Timed out loading " + vst3File.getFileName()
+                safeThis->sendNotification ("Timed out loading " + vst3File.getFileName()
                                   + ". You can block this plugin so it isn't tried again.", "error");
                 return;
             }
@@ -2975,21 +3404,21 @@ void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const
             {
                 // Real load failure: the worker returned, nothing is in
                 // flight anymore.
-                audioProcessor.notifyPluginLoadFinished();
+                safeThis->audioProcessor.notifyPluginLoadFinished();
                 auto* payload = new juce::DynamicObject();
                 payload->setProperty ("path",   vst3File.getFullPathName());
                 payload->setProperty ("name",   vst3File.getFileName());
                 payload->setProperty ("error",  error);
                 payload->setProperty ("timedOut", false);
-                webView.emitEventIfBrowserIsVisible (
+                safeThis->webView.emitEventIfBrowserIsVisible (
                     juce::Identifier (backendVst3LoadFailedEvent), juce::var (payload));
-                sendNotification ("Failed to add plugin: " + error, "error");
+                safeThis->sendNotification ("Failed to add plugin: " + error, "error");
                 return;
             }
 
-            sendNotification ("Added " + vst3File.getFileName() + " (" + name + ")", "ok");
-            audioProcessor.notifyPluginLoadFinished();
-            emitVst3ChainSnapshot();
+            safeThis->sendNotification ("Added " + vst3File.getFileName() + " (" + name + ")", "ok");
+            safeThis->audioProcessor.notifyPluginLoadFinished();
+            safeThis->emitVst3ChainSnapshot();
         });
 }
 
@@ -3008,16 +3437,19 @@ void BluePrinterWebViewEditor::pickVst3FileAndAdd (const juce::String& chain)
     auto flags = juce::FileBrowserComponent::openMode
                | juce::FileBrowserComponent::canSelectFiles;
 
-    activeFileChooser->launchAsync (flags, [this, chain](const juce::FileChooser& chooser)
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, chain](const juce::FileChooser& chooser)
     {
+        if (safeThis == nullptr)
+            return;
         auto result = chooser.getResult();
-        activeFileChooser.reset();
+        safeThis->activeFileChooser.reset();
         if (result == juce::File())
         {
-            sendNotification ("Add plugin cancelled.", "info");
+            safeThis->sendNotification ("Add plugin cancelled.", "info");
             return;
         }
 
-        addVst3FromPath (chain, result);
+        safeThis->addVst3FromPath (chain, result);
     });
 }

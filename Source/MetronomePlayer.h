@@ -66,6 +66,10 @@ private:
                      juce::int64 startPos, juce::int64 endPos, int numChannels);
 
     std::vector<ActiveClick> activeClicks;
+    // Hard cap matching the constructor's reserve: the audio thread must never
+    // let activeClicks grow past this and reallocate. At the (extreme) cap the
+    // oldest voice is overwritten instead of pushing a new one.
+    static constexpr size_t maxActiveClicks = 32;
     juce::int64 lastStartPos = 0;
 
     double sampleRate  = 0.0;

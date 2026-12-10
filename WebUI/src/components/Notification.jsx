@@ -1,12 +1,17 @@
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import { IconX } from "./icons";
 
 export function Notification({ notification, onDismiss }) {
+  // Keep the latest callback in a ref so the auto-dismiss timer depends only
+  // on the notification; a parent re-render must not restart the 4.5s count.
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+
   useEffect(() => {
     if (!notification) return undefined;
-    const t = setTimeout(() => onDismiss?.(), 4500);
+    const t = setTimeout(() => onDismissRef.current?.(), 4500);
     return () => clearTimeout(t);
-  }, [notification, onDismiss]);
+  }, [notification]);
 
   if (!notification) return null;
 

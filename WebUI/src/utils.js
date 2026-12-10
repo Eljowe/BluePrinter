@@ -217,17 +217,15 @@ export function lockScalePrefill(state) {
 }
 
 // Reconcile the frontend tool owner with the authoritative backend
-// `tunerOpen` flag (0053/0058): true keeps a current Tuner/Scales owner or
-// defaults to the Tuner when none. A non-analysis tool (Chords) yields to a
-// late restore that opens the analysis, so the running worker always has a
-// visible owner. False clears Tuner/Scales but preserves Chords. Returning
-// `prev` unchanged when nothing needs to move lets the App effect key off
-// `tunerOpen` alone without re-emitting or looping at the 30 Hz transport
-// cadence. Only ever returns "tuner" / "scales" / "chords" / null.
+// `tunerOpen` flag (0053/0058): true keeps a current Tuner/Analysis owner or
+// defaults to the Tuner when none. False clears Tuner/Analysis to null.
+// Returning `prev` unchanged when nothing needs to move lets the App effect
+// key off `tunerOpen` alone without re-emitting or looping at the 30 Hz
+// transport cadence. Only ever returns "tuner" / "analysis" / null.
 export function reconcileActiveTool(prev, tunerOpen) {
   if (tunerOpen) {
-    if (prev === "scales") return "scales";
+    if (prev === "analysis") return "analysis";
     return "tuner";
   }
-  return prev === "tuner" || prev === "scales" ? null : prev;
+  return prev === "tuner" || prev === "analysis" ? null : prev;
 }

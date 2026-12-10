@@ -126,6 +126,7 @@ export function QuickBar({
     >
       <div className="quick-bar-inner">
         <span className="section-index quick-bar-index" aria-hidden="true">01</span>
+        <span className="quick-bar-label">Monitor</span>
         <PracticeTools className="header-tools quick-tools" host="bar" transport={transport} {...tools} />
         <div className="quick-monitor" role="group" aria-label="Monitor controls">
           <QuickKnobCell

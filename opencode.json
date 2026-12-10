@@ -7,7 +7,7 @@
   "agents": {
     "builder": {
       "description": "Implements work delegated by the orchestrator",
-      "model": "opencode/deepseek-v4.1-flash",
+      "model": "opencode-go/deepseek-v4.1-flash",
       "mode": "subagent"
     },
     "orchestrator": {

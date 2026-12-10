@@ -19,7 +19,17 @@ void MelodyPlayer::setNotes (Notes newNotes)
         end = std::max (end, note.startSample + note.lengthSamples);
 
     length.store (end, std::memory_order_release);
-    notes = std::make_shared<const Notes> (std::move (newNotes));
+
+    auto updated = std::make_shared<const Notes> (std::move (newNotes));
+
+    {
+        const juce::ScopedLock lock (notesLock);
+        if (notes != nullptr)
+            retiredNotes.push_back (notes);
+        notes = std::move (updated);
+        while (retiredNotes.size() > 4)
+            retiredNotes.erase (retiredNotes.begin());
+    }
 }
 
 void MelodyPlayer::clearNotes()
@@ -27,12 +37,25 @@ void MelodyPlayer::clearNotes()
     playing.store (false, std::memory_order_release);
     position.store (0, std::memory_order_release);
     length.store (0, std::memory_order_release);
-    notes.reset();
+
+    {
+        const juce::ScopedLock lock (notesLock);
+        if (notes != nullptr)
+            retiredNotes.push_back (notes);
+        notes.reset();
+        while (retiredNotes.size() > 4)
+            retiredNotes.erase (retiredNotes.begin());
+    }
 }
 
 void MelodyPlayer::start (int64_t fromSample)
 {
-    if (notes == nullptr || notes->empty())
+    std::shared_ptr<const Notes> snapshot;
+    {
+        const juce::ScopedLock lock (notesLock);
+        snapshot = notes;
+    }
+    if (snapshot == nullptr || snapshot->empty())
         return;
 
     const int64_t end = length.load (std::memory_order_acquire);
@@ -49,14 +72,29 @@ void MelodyPlayer::stop()
     position.store (0, std::memory_order_release);
 }
 
+void MelodyPlayer::collectRetired()
+{
+    // Message thread: drop the retained history now. The audio thread keeps its
+    // own strong reference in `audioNotes`, so releasing here can never free a
+    // list it is still rendering.
+    const juce::ScopedLock lock (notesLock);
+    retiredNotes.clear();
+}
+
 bool MelodyPlayer::render (juce::AudioBuffer<float>& dest, int numSamples)
 {
     if (! playing.load (std::memory_order_acquire))
         return false;
 
-    // Local strong ref: the message thread only swaps `notes` while stopped,
-    // but holding a copy keeps the buffer alive for this block regardless.
-    const auto snapshot = notes;
+    // Refresh the audio-thread snapshot without blocking; reuse the previous
+    // snapshot when the message thread holds the lock.
+    if (notesLock.tryEnter())
+    {
+        audioNotes = notes;
+        notesLock.exit();
+    }
+
+    const auto snapshot = audioNotes;
     if (snapshot == nullptr || snapshot->empty() || numSamples <= 0)
     {
         playing.store (false, std::memory_order_release);

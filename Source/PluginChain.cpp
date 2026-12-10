@@ -209,12 +209,19 @@ void PluginChain::collectRetiredSlots (bool force)
     // rather than risking a release while the audio thread's snapshot still
     // holds it. prepareToPlay/releaseResources force a collection after
     // clearing blockSlots with audio stopped.
-    retiredSlots.erase (std::remove_if (retiredSlots.begin(), retiredSlots.end(),
-        [generation, force] (const RetiredSlot& retired)
+    for (auto it = retiredSlots.begin(); it != retiredSlots.end();)
+    {
+        if (force || generation >= it->deadlineGeneration)
         {
-            return force || generation >= retired.deadlineGeneration;
-        }),
-        retiredSlots.end());
+            if (it->slot != nullptr && it->slot->plugin != nullptr && prepared)
+                it->slot->plugin->releaseResources();
+            it = retiredSlots.erase (it);
+        }
+        else
+        {
+            ++it;
+        }
+    }
 }
 
 void PluginChain::attachParameterListeners (juce::AudioProcessor& plugin)
@@ -253,8 +260,8 @@ juce::AudioPluginInstance* PluginChain::createInstance (const juce::File& file,
     auto* desc = types.getFirst();
     BluePrinterAudioProcessor::setCrashOp ("instantiating plugin (createPluginInstance)", file.getFileName().toRawUTF8());
     auto instance = formatManager.createPluginInstance (*desc,
-                                                        currentSampleRate,
-                                                        currentBlockSize,
+                                                        currentSampleRate.load(),
+                                                        currentBlockSize.load(),
                                                         outError);
     if (instance != nullptr)
         outName = instance->getName();
@@ -319,7 +326,7 @@ int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
     if (BluePrinterAudioProcessor::isDevicePrepared())
     {
         BluePrinterAudioProcessor::setCrashOp ("preparing plugin (prepareToPlay)", vst3File.getFileName().toRawUTF8());
-        ownedInstance->prepareToPlay (currentSampleRate, currentBlockSize);
+        ownedInstance->prepareToPlay (currentSampleRate.load(), currentBlockSize.load());
         BluePrinterAudioProcessor::setCrashOp ("no chain operation in progress");
     }
 
@@ -382,7 +389,7 @@ int PluginChain::finalizeAsyncLoad (std::unique_ptr<juce::AudioPluginInstance> i
     if (BluePrinterAudioProcessor::isDevicePrepared())
     {
         BluePrinterAudioProcessor::setCrashOp ("preparing plugin (finalizeAsyncLoad)", file.getFileName().toRawUTF8());
-        instance->prepareToPlay (currentSampleRate, currentBlockSize);
+        instance->prepareToPlay (currentSampleRate.load(), currentBlockSize.load());
         BluePrinterAudioProcessor::setCrashOp ("no chain operation in progress");
     }
 

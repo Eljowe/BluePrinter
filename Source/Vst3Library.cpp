@@ -7,6 +7,11 @@
 
 Vst3Library::Vst3Library() = default;
 
+Vst3Library::~Vst3Library()
+{
+    aliveToken->store (false, std::memory_order_release);
+}
+
 juce::Array<juce::File> Vst3Library::findVst3Files (const juce::File& folder, int maxDepth)
 {
     juce::Array<juce::File> result;
@@ -160,23 +165,35 @@ void Vst3Library::describeVst3FileAsync (const juce::File& file,
     auto promise = std::make_shared<std::promise<DescribeResult>>();
     pending->future = promise->get_future();
 
+    const auto alive = aliveToken;
+
     // Same apartment routing as PluginChain::addPluginAsync: the
     // factory call (findAllTypesForFile) instantiates the plugin, and
     // plugins create windows during instantiation — those windows
     // belong to the apartment and are pumped there, never reentrantly
     // by the app's message loop.
-    getPluginUiApartment().post ([this, file, promise]() mutable
+    getPluginUiApartment().post ([this, file, promise, alive]() mutable
     {
         DescribeResult r;
-        try
+
+        if (! alive->load (std::memory_order_acquire))
         {
-            r.descriptions = describeVst3File (file, r.error);
+            // The library is being torn down; report instead of touching it.
+            r.error = "Scanner shut down before " + file.getFileName() + " was described.";
         }
-        catch (...)
+        else
         {
-            // r.descriptions is already default-constructed empty.
-            r.error = "Exception escaping describeVst3File for " + file.getFileName();
+            try
+            {
+                r.descriptions = describeVst3File (file, r.error);
+            }
+            catch (...)
+            {
+                // r.descriptions is already default-constructed empty.
+                r.error = "Exception escaping describeVst3File for " + file.getFileName();
+            }
         }
+
         try
         {
             promise->set_value (std::move (r));
@@ -194,6 +211,7 @@ void Vst3Library::describeVst3FileAsync (const juce::File& file,
     struct DescribeWaiter : private juce::Timer
     {
         std::shared_ptr<PendingDescribe> pending;
+        std::shared_ptr<std::atomic<bool>> alive;
         DescribeCallback callback;
         int64_t deadlineMs = 0;
 
@@ -205,6 +223,23 @@ void Vst3Library::describeVst3FileAsync (const juce::File& file,
 
         void timerCallback() override
         {
+            if (! alive->load (std::memory_order_acquire))
+            {
+                // The Vst3Library was destroyed mid-scan, so nothing it owned
+                // may be touched any more. Finish the waiter cleanly.
+                stopTimer();
+
+                DescribeResult result;
+                result.error = "Scanner shut down.";
+
+                DescribeCallback cb = std::move (callback);
+                delete this;
+
+                if (cb)
+                    cb (result);
+                return;
+            }
+
             if (pending->future.wait_for (std::chrono::milliseconds (0)) == std::future_status::ready)
             {
                 stopTimer();
@@ -251,6 +286,7 @@ void Vst3Library::describeVst3FileAsync (const juce::File& file,
 
     auto* waiter = new DescribeWaiter();
     waiter->pending = pending;
+    waiter->alive = alive;
     waiter->callback = std::move (callback);
     waiter->startWaiting (timeoutMs);
 }

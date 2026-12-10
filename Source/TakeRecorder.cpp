@@ -63,32 +63,41 @@ void TakeRecorder::armCountIn()
     finalizePending.store (false, std::memory_order_release);
 }
 
-void TakeRecorder::beginFresh (juce::AudioBuffer<float>& buffer)
+void TakeRecorder::stageFresh (juce::AudioBuffer<float>& buffer)
 {
-    // A new take does NOT invalidate the stack (0037): its audio lives in the
-    // record buffer only until finalize, when it is copied out.
+    // Message thread, under the processor's record lock: the expensive
+    // clear happens here so the audio thread never touches the buffer at
+    // the count-in boundary.
+    buffer.clear();
+}
+
+void TakeRecorder::armFreshStaged()
+{
+    // Audio-thread safe: atomics only.
     stopReview();
     overdubCapture.store (false, std::memory_order_release);
     overdubPlayPos.store (0, std::memory_order_release);
-
-    buffer.clear();
     writePos.store (0, std::memory_order_release);
     state.store (State::Recording, std::memory_order_release);
     finalizePending.store (false, std::memory_order_release);
     recordingRequested.store (true, std::memory_order_release);
 }
 
-void TakeRecorder::beginOverdub (juce::AudioBuffer<float>& buffer)
+void TakeRecorder::beginFresh (juce::AudioBuffer<float>& buffer)
 {
-    // Layer onto the selected take: stage its audio into the record buffer,
-    // capture the new input after it (writePos = selected length), and let the
-    // processor wrap-mix the layer back on stop.
-    if (! hasSelectedTake())
-        return;
+    // A new take does NOT invalidate the stack (0037): its audio lives in
+    // the record buffer only until finalize, when it is copied out.
+    stageFresh (buffer);
+    armFreshStaged();
+}
 
-    stopReview();
-    overdubPlayPos.store (0, std::memory_order_release);
-    overdubCapture.store (true, std::memory_order_release);
+bool TakeRecorder::stageOverdub (juce::AudioBuffer<float>& buffer)
+{
+    // Layer onto the selected take: stage its audio into the record
+    // buffer so the capture can start after it. Message thread, under the
+    // processor's record lock.
+    if (! hasSelectedTake())
+        return false;
 
     buffer.clear();
     if (const auto src = selectedAudio)
@@ -100,11 +109,29 @@ void TakeRecorder::beginOverdub (juce::AudioBuffer<float>& buffer)
             buffer.copyFrom (ch, 0, *src, ch, 0, count);
     }
 
-    writePos.store (selectedLength.load (std::memory_order_acquire),
+    stagedOverdubLength.store (selectedLength.load (std::memory_order_acquire),
+                               std::memory_order_release);
+    return true;
+}
+
+void TakeRecorder::armOverdubStaged()
+{
+    // Audio-thread safe: atomics only. The layer is captured after the
+    // staged take, so the write cursor starts at its length.
+    stopReview();
+    overdubPlayPos.store (0, std::memory_order_release);
+    overdubCapture.store (true, std::memory_order_release);
+    writePos.store (stagedOverdubLength.load (std::memory_order_acquire),
                     std::memory_order_release);
     state.store (State::Recording, std::memory_order_release);
     finalizePending.store (false, std::memory_order_release);
     recordingRequested.store (true, std::memory_order_release);
+}
+
+void TakeRecorder::beginOverdub (juce::AudioBuffer<float>& buffer)
+{
+    if (stageOverdub (buffer))
+        armOverdubStaged();
 }
 
 void TakeRecorder::cancelCountIn()

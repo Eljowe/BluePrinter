@@ -268,6 +268,47 @@ AGENTS.md. The MIDI input limitation is:
   and the looper — when off, the click plays only during the count-in, never through the
   take/capture. Both are persisted in state.
 
+## Song section capture and playback (0068)
+
+- **Capture**: `SongCapture` (Source/SongCapture.h) is a fixed-length recorder
+  for one section. It mirrors the looper's geometry (count-in via `PreRoll`,
+  host-latency skip via `effectiveLatencySamples`, auto-stop at
+  `LooperGrid::computeFixedLengthSamples(section.bars, rate, song.bpm, meter)`)
+  but owns its own flags/target/write position. It writes the record mix
+  (`recordingMixBuffer`, post-chain, pre-click) into the shared `recordBuffer`
+  without a blocking lock; the take/loop/song captures are mutually exclusive.
+  Finalising runs in `timerCallback` on the message thread: copy, pad/truncate,
+  write a 24-bit WAV through `SongAudioStore`, append the take, flush the song
+  document. A section longer than the 120 s capture buffer is refused.
+- **Playback**: `setSongPlaying` builds one pre-rendered monitor buffer on the
+  message thread from the active takes (resampled to the session rate), capped
+  at 256 MB, and publishes it as an immutable `SongPlaybackSnapshot` (mix, loop
+  bounds, start position and a run generation). `processBlock` takes a
+  `shared_ptr` snapshot under `songPlaybackLock.tryEnter()` (never blocks or
+  allocates) and only plays a snapshot whose generation matches the current
+  run, seeding the block position from the snapshot's start on its first block;
+  a restart therefore cannot pair an old mix with new bounds/positions. The
+  buffer is added to the monitor after the chains; the loop playback is stopped
+  first. The click is rendered from the song position. Nothing is added to
+  `recordingMixBuffer`, so a take can never contain the backing. Playback stops
+  at the end or loops the selected section.
+- **Playback lifetime**: replacing a published mix retires the previous
+  snapshot and releases it on the message thread only after the audio thread's
+  snapshot has dropped it. Reclamation follows the chain/slot rule: a
+  successful `songPlaybackLock.tryEnter()` refill bumps
+  `songSnapshotGeneration`, `timerCallback` collects retired snapshots after
+  two refills, and `prepareToPlay`/`releaseResources` clear the snapshot and
+  retired list with audio stopped. If the audio thread never refilled the
+  replaced mix (a paused device), the message thread releases it immediately,
+  so repeated Play/Stop cannot accumulate mixes; the up-to-256 MB free never
+  happens in `processBlock`.
+- **Export**: `exportSongMixdown` builds the same buffer and writes a 24-bit
+  WAV; the click is not included. No plugins are re-run (takes are post-chain).
+- **Storage**: app-data song folder (independent of the library), relative take
+  paths, `File::isAChildOf` guards before every read/write/delete, a
+  `juce::TemporaryFile` then an atomic rename, section deletes move audio to
+  `trash/`, deleting the song removes the folder. v1 library links are
+  read-only and importable.
 ## Bus layout
 
 - **Bus layout**: `isBusesLayoutSupported` accepts 1–8 input and 1–8 output channels with the two

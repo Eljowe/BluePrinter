@@ -1,24 +1,26 @@
-/* Hallmark · redesign · brutalist light
- * paper: #f1eee6 · ink: #101010 · accent: cobalt #0033ff
- * structural voice = black: 2px rules, square corners, hard offset shadows,
- * no gradients, no soft shadows, no bevels. Cobalt is the only loud colour —
- * it marks live states (playing, clock, focus). Rec red stays red.
- * display: Arial Black · body: Segoe UI · numerics: mono (Cascadia/Consolas)
+/* Hallmark · studio equipment
+ * paper: #efece4 · ink: #141413 · accent: cobalt #0033ff
+ * structural voice = ink hairlines and section rules, square corners, and a
+ * hard offset shadow only on floating surfaces. No gradients, no soft
+ * shadows, no bevels. Cobalt is the only loud colour — it marks live states
+ * (playing, clock, focus). Rec red stays red.
+ * display: Segoe UI Variable Display · body: Segoe UI · numerics: mono (Cascadia/Consolas)
  * Hallmark pre-emit critique: P5 H4 E4 S4 R5 V4 */
 
 :root {
   color-scheme: light;
 
-  /* surfaces — raw paper stack */
-  --bg: #f1eee6;
-  --panel: #fbfaf6;
-  --panel-2: #e7e3d7;
-  --inset: #e7e3d7;
+  /* surfaces — warm paper stack */
+  --bg: #efece4;
+  --panel: #faf9f5;
+  --panel-2: #e6e2d6;
+  --inset: #e6e2d6;
 
-  /* rules — 2px structural black, hairlines for quiet dividers */
-  --line: #101010;
-  --line-soft: #d5d1c4;
-  --line-strong: #101010;
+  /* rules — ink main rule, mid/soft hairlines for quiet dividers */
+  --line: #141413;
+  --line-mid: #b8b2a3;
+  --line-soft: #d4cfc2;
+  --line-strong: #141413;
 
   /* ink tiers — #6e6d66 sits at ~4.6:1 on the paper stack */
   --ink: #101010;
@@ -42,9 +44,9 @@
   --warn-ink: #8a5a00;
 
   /* component tokens */
-  --scrollbar-thumb: #d5d1c4;
-  --btn-hover-bg: #e7e3d7;
-  --shadow-hard: 3px 3px 0 var(--line);
+  --scrollbar-thumb: #d4cfc2;
+  --btn-hover-bg: #e6e2d6;
+  --shadow-hard: 4px 4px 0 var(--line);
   --shadow-hard-sm: 2px 2px 0 var(--line);
   --shadow-hard-lg: 5px 5px 0 var(--line);
 
@@ -55,7 +57,7 @@
   --radius-pill: 0px;
 
   --font: "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-display: "Arial Black", "Segoe UI Black", "Franklin Gothic Heavy", Impact, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Inter", system-ui, -apple-system, sans-serif;
   --mono: "Cascadia Code", "Cascadia Mono", Consolas, "SF Mono", monospace;
 }
 
@@ -146,7 +148,7 @@ html, body {
 .ui-zoom-control {
   display: flex;
   align-items: stretch;
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   background: var(--panel);
   box-shadow: var(--shadow-hard-sm);
 }
@@ -191,7 +193,7 @@ html, body {
 }
 
 .ui-maximise {
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   background: var(--panel);
   box-shadow: var(--shadow-hard-sm);
   font-size: 0.62rem;
@@ -322,7 +324,7 @@ button {
   gap: 6px;
   height: 32px;
   padding: 0 13px;
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--panel);
   color: var(--ink);
@@ -351,6 +353,7 @@ button {
 .btn-sm {
   height: 28px;
   padding: 0 10px;
+  border-width: 1px;
   font-size: 0.66rem;
 }
 
@@ -448,7 +451,7 @@ button {
   display: flex;
   flex-direction: column;
   min-height: 100vh;
-  padding: 24px 30px 28px;
+  padding: 24px 30px 64px;
   gap: 26px;
   margin: 0 auto;
 }
@@ -459,7 +462,7 @@ button {
   justify-content: space-between;
   gap: 18px;
   padding-bottom: 16px;
-  border-bottom: 3px solid var(--line);
+  border-bottom: 2px solid var(--line);
   flex-wrap: wrap;
 }
 
@@ -476,8 +479,7 @@ button {
   flex-shrink: 0;
   padding: 6px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard-sm);
+  border: 1px solid var(--line);
 }
 
 .app-brand-text {
@@ -487,13 +489,13 @@ button {
 .app-brand-text h1 {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 800;
   /* Fixed design size: viewport units would drift the base layout with the
      window, which the scaling shell relies on staying constant. 2.7rem is
      the previous clamp's value at the 960px design width. */
   font-size: 2.7rem;
   line-height: 0.95;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
   text-transform: uppercase;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -585,7 +587,7 @@ button {
   display: flex;
   align-items: center;
   gap: 12px;
-  border-top: 3px solid var(--line);
+  border-top: 2px solid var(--line);
   padding-top: 12px;
   flex-wrap: wrap;
 }
@@ -608,9 +610,9 @@ button {
 .bp-section-title {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 800;
   font-size: 1.05rem;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
 }
@@ -623,6 +625,11 @@ button {
 
 .recording-section-head .record-tools {
   margin-left: auto;
+}
+
+.recording-sync-row {
+  display: flex;
+  flex-direction: column;
 }
 
 .recording-panel {
@@ -642,7 +649,7 @@ button {
 }
 
 .fx-chain .section-header {
-  border-top: 3px solid var(--line);
+  border-top: 2px solid var(--line);
   padding-top: 12px;
 }
 
@@ -656,9 +663,9 @@ button {
 .section-title h2 {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 800;
   font-size: 1rem;
-  letter-spacing: 0.05em;
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--ink);
   white-space: nowrap;
@@ -699,16 +706,27 @@ button {
    ============================================================ */
 
 .header-knobs {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 24px;
-  padding: 16px 20px;
+  display: grid;
+  grid-template-columns: auto repeat(5, minmax(0, 1fr));
+  align-items: stretch;
+  gap: 0;
+  padding: 14px 8px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard);
-  flex-wrap: wrap;
+  border: 1px solid var(--line);
 }
+
+.header-knobs > * {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 4px 12px;
+  border-right: 1px solid var(--line-soft);
+}
+
+.header-knobs > *:last-child { border-right: none; }
+.header-knobs > .tempo-cell { flex-direction: row; }
 
 /* Knob + meter pairs (Input/IN, Output/OUT) and the standalone REC meter.
    The meters sit beside their knob so a glance covers both the setting and
@@ -725,7 +743,8 @@ button {
    knob slot holds the capture lamp instead. */
 .monitor-cell--meter-only {
   align-self: stretch;
-  justify-content: flex-end;
+  justify-content: center;
+  align-items: center;
 }
 
 /* Tempo cell (0049): the BPM knob with its Tap button alongside. */
@@ -823,7 +842,8 @@ button {
    with its ceiling knob in an anchored popover (the Click-sound pattern). */
 .monitor-cell--guard {
   position: relative;
-  align-items: flex-start;
+  justify-content: center;
+  align-items: center;
   gap: 6px;
 }
 
@@ -967,7 +987,7 @@ button {
 
 .guard-popover-title {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1022,9 +1042,8 @@ button {
 .recording-tabs {
   display: inline-flex;
   align-items: stretch;
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   background: var(--panel);
-  box-shadow: var(--shadow-hard-sm);
 }
 
 .recording-tab {
@@ -1034,12 +1053,12 @@ button {
   height: 32px;
   padding: 0 20px;
   border: none;
-  border-right: 2px solid var(--line);
+  border-right: 1px solid var(--line-soft);
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-display);
   font-size: 0.72rem;
-  font-weight: 400;
+  font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
   cursor: pointer;
@@ -1069,35 +1088,40 @@ button {
   animation: status-blink 1.2s linear infinite;
 }
 
-/* The click + MIDI clock controls as one contained bar, split into two
-   labeled groups (click / MIDI clock) around a 2px divider. */
+/* The click + MIDI clock controls as one contained bar. Group separation
+   is a hairline rule between adjacent groups. */
 .sync-strip {
   position: relative;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 4px;
-  padding: 4px 6px;
+  width: 100%;
+  gap: 8px;
+  padding: 8px 10px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard-sm);
+  border: 1px solid var(--line);
 }
 
 .sync-group {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 6px;
   min-width: 0;
+}
+
+.sync-group + .sync-group {
+  border-left: 1px solid var(--line-soft);
+  padding-left: 10px;
 }
 
 .sync-toggle {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
-  border: 2px solid transparent;
-  background: transparent;
+  border: 1px solid var(--line-soft);
+  background: var(--panel);
   color: var(--ink-2);
   font-family: var(--mono);
   font-size: 0.62rem;
@@ -1136,7 +1160,8 @@ button {
 
 .sync-toggle:hover {
   color: var(--ink);
-  background: var(--panel-2);
+  background: var(--btn-hover-bg);
+  border-color: var(--line);
 }
 
 .sync-toggle.is-on {
@@ -1165,12 +1190,12 @@ button {
   animation: status-blink 0.9s linear infinite;
 }
 
-/* Plain text action (click sound tuning). */
+/* Plain text action (click sound tuning), styled as a bordered button. */
 .sync-text {
-  height: 26px;
+  height: 28px;
   padding: 0 10px;
-  border: 2px solid transparent;
-  background: transparent;
+  border: 1px solid var(--line-soft);
+  background: var(--panel);
   color: var(--ink-2);
   font-family: var(--mono);
   font-size: 0.62rem;
@@ -1179,26 +1204,20 @@ button {
   text-transform: uppercase;
   cursor: pointer;
   white-space: nowrap;
-  transition: color 0.08s linear, background 0.08s linear;
+  transition: color 0.08s linear, background 0.08s linear, border-color 0.08s linear;
 }
 
 .sync-text:hover {
   color: var(--ink);
-  background: var(--panel-2);
-}
-
-.sync-divider {
-  width: 2px;
-  height: 18px;
-  background: var(--line);
-  flex-shrink: 0;
+  background: var(--btn-hover-bg);
+  border-color: var(--line);
 }
 
 .sync-device {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding-left: 10px;
+  gap: 6px;
+  padding-left: 0;
 }
 
 .sync-device-label {
@@ -1212,7 +1231,7 @@ button {
 
 .sync-device .midi-device-select {
   max-width: 150px;
-  height: 26px;
+  height: 28px;
 }
 
 /* Anchor the click-sound popover to the right edge of the sync strip
@@ -1234,12 +1253,17 @@ button {
   font-size: 0.62rem;
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  border-top: 2px solid var(--line);
+  border-top: 1px solid var(--line-soft);
   padding: 14px 0 0;
 }
 
 .app-footer-note {
   min-width: 0;
+  text-transform: none;
+  letter-spacing: 0.01em;
+  font-family: var(--font);
+  font-size: 0.74rem;
+  color: var(--ink-2);
 }
 
 /* Diagnostics popover (0016) — opens upward from the footer. */
@@ -1345,8 +1369,7 @@ button {
   gap: 24px;
   padding: 18px 22px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard);
+  border: 1px solid var(--line);
 }
 
 .transport-rec {
@@ -1515,7 +1538,7 @@ button {
 
 .click-popover-title {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -1649,7 +1672,7 @@ button {
 .looper-length-select {
   height: 28px;
   background: var(--panel);
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   padding: 0 4px;
   color: var(--ink);
   font-family: var(--mono);
@@ -1673,10 +1696,10 @@ button {
 
 .midi-device-select {
   max-width: 130px;
-  height: 26px;
+  height: 28px;
   padding: 0 6px;
   background: var(--panel);
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   color: var(--ink);
   font-family: var(--mono);
   font-size: 0.64rem;
@@ -1701,8 +1724,7 @@ button {
   gap: 18px;
   padding: 20px 22px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard);
+  border: 1px solid var(--line);
 }
 
 .looper-header {
@@ -1723,16 +1745,16 @@ button {
   margin: 0 0 4px;
   color: var(--ink);
   font-family: var(--font-display);
-  font-weight: 400;
-  font-size: 1rem;
-  letter-spacing: 0.04em;
+  font-weight: 800;
+  font-size: 1.05rem;
+  letter-spacing: 0.02em;
   text-transform: uppercase;
 }
 
 .looper-header p {
   margin: 0;
-  color: var(--ink-3);
-  font-size: 0.78rem;
+  color: var(--ink-2);
+  font-size: 0.76rem;
 }
 
 /* "Loaded from a snippet" chip (0056): a loaded loop saves as a new version. */
@@ -1856,7 +1878,24 @@ button {
 .looper-playhead.is-seam { opacity: 0.3; }
 .looper-timeline-caption { position: absolute; right: 11px; bottom: 7px; left: 11px; display: flex; justify-content: space-between; color: var(--ink-3); font-family: var(--mono); font-size: 0.6rem; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; z-index: 3; }
 
-.looper-primary-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.looper-primary-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-start;
+}
+
+.looper-action-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.looper-action-group--right {
+  margin-left: auto;
+}
 .looper-record-button {
   width: 46px;
   height: 46px;
@@ -1896,22 +1935,28 @@ button {
 }
 
 .looper-settings {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   align-items: stretch;
-  gap: 18px 24px;
+  gap: 16px 0;
   padding-top: 16px;
-  border-top: 2px solid var(--line-soft);
+  border-top: 1px solid var(--line-soft);
 }
 
-/* Logical clusters in the settings strip (levels, count-in, mode, crop).
-   A hairline rule trails each cluster; on narrow widths the strip wraps
-   and the new line starts cleanly. */
-.looper-setting { display: flex; align-items: flex-start; gap: 18px; }
-.looper-setting:not(:last-child) {
-  padding-right: 24px;
-  border-right: 2px solid var(--line-soft);
+.looper-setting {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  min-width: 0;
+  padding-left: 18px;
+  border-left: 1px solid var(--line-soft);
 }
+
+.looper-setting:nth-child(3n + 1) {
+  padding-left: 0;
+  border-left: none;
+}
+
 .looper-setting--toggles { flex-direction: column; gap: 10px; }
 .looper-setting--crop { gap: 10px; }
 
@@ -1966,8 +2011,7 @@ button {
   gap: 14px;
   padding: 18px 22px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard);
+  border: 1px solid var(--line);
 }
 
 .take-review-header {
@@ -1981,7 +2025,7 @@ button {
   margin: 0 0 4px;
   color: var(--ink);
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 1rem;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -2548,8 +2592,7 @@ button {
   gap: 16px;
   padding: 12px 16px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard-sm);
+  border: 1px solid var(--line);
 }
 
 .library-folder-info {
@@ -2626,13 +2669,13 @@ button {
 
 .fx-chain-help {
   margin: -2px 0 14px 0;
+  max-width: none;
   padding: 8px 12px;
-  font-size: 0.76rem;
+  font-size: 0.74rem;
+  line-height: 1.45;
   color: var(--ink-2);
-  line-height: 1.5;
-  max-width: 82ch;
-  border-left: 4px solid var(--line);
-  background: var(--panel);
+  background: transparent;
+  border-left: 2px solid var(--line-soft);
 }
 
 /* Chains sit in a horizontal rail: fixed-width cards that scroll
@@ -2655,8 +2698,7 @@ button {
   gap: 10px;
   padding: 14px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard);
+  border: 1px solid var(--line);
   min-width: 0;
   scroll-snap-align: start;
 }
@@ -3237,18 +3279,7 @@ button {
 }
 
 .snippet-toolbar-select select {
-  height: 34px;
   max-width: 180px;
-  padding: 0 8px;
-  border: 2px solid var(--line);
-  background: var(--panel);
-  color: var(--ink-2);
-  font-size: 0.7rem;
-  font-weight: 700;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  font-family: inherit;
-  cursor: pointer;
   transition: border-color 0.08s linear;
 }
 
@@ -3344,7 +3375,7 @@ button {
 
 .snippet-tags-popover-title {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -3449,7 +3480,7 @@ button {
 
 .snippet-empty {
   padding: 30px;
-  border: 2px dashed var(--ink-3);
+  border: 1px dashed var(--line-mid);
   text-align: center;
   color: var(--ink-3);
   font-family: var(--mono);
@@ -3473,26 +3504,17 @@ button {
   margin: 0 0 10px 0;
   font-family: var(--font-display);
   font-size: 1.1rem;
+  font-weight: 800;
   text-transform: uppercase;
   letter-spacing: 0.02em;
   color: var(--ink);
 }
 
-.snippet-empty-steps {
-  margin: 0 0 14px 0;
-  padding-left: 18px;
-  display: grid;
-  gap: 6px;
-  line-height: 1.45;
+.snippet-empty-copy {
+  margin: 0 0 12px;
   font-size: 0.78rem;
-}
-
-.snippet-empty-steps strong {
-  font-family: var(--mono);
-  font-size: 0.7rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--ink);
+  line-height: 1.45;
+  color: var(--ink-2);
 }
 
 .snippet-empty-note {
@@ -3561,18 +3583,19 @@ button {
   flex-direction: column;
   padding: 12px 14px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  transition: transform 0.06s linear, box-shadow 0.06s linear, border-color 0.06s linear;
+  border: 1px solid var(--line);
+  transition: border-color 0.06s linear, background 0.06s linear;
 }
 
 .snippet:hover {
-  transform: translate(-2px, -2px);
-  box-shadow: var(--shadow-hard-lg);
+  background: var(--panel-2);
+  border-color: var(--line-mid);
 }
 
 .snippet.is-playing {
   border-color: var(--accent);
-  box-shadow: 4px 4px 0 var(--accent);
+  outline: 1px solid var(--accent);
+  outline-offset: -1px;
 }
 
 .snippet-header {
@@ -3745,15 +3768,7 @@ button {
 }
 
 .snippet-bulk-select select {
-  height: 30px;
   max-width: 180px;
-  padding: 0 8px;
-  border: 2px solid var(--line);
-  background: var(--panel);
-  color: var(--ink-2);
-  font-size: 0.7rem;
-  font-weight: 700;
-  cursor: pointer;
 }
 
 .snippet-select-check {
@@ -4257,7 +4272,7 @@ html:has(.bp-splash) {
   display: flex;
   align-items: center;
   gap: 12px;
-  border-bottom: 3px solid var(--line);
+  border-bottom: 2px solid var(--line);
   padding-bottom: 14px;
 }
 
@@ -4271,7 +4286,7 @@ html:has(.bp-splash) {
 
 .bp-splash__wordmark {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 800;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   font-size: 1.1rem;
@@ -4291,11 +4306,11 @@ html:has(.bp-splash) {
 .bp-splash__headline {
   margin: 0;
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 800;
   /* Fixed design size — see .app-brand-text h1. 3.6rem was the previous
      clamp's value at the 960px design width. */
   font-size: 3.6rem;
-  letter-spacing: -0.01em;
+  letter-spacing: -0.025em;
   line-height: 1;
   text-transform: uppercase;
   color: var(--ink);
@@ -4500,7 +4515,7 @@ html:has(.bp-splash) {
 
 .tuner-popover-title {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -4520,12 +4535,7 @@ html:has(.bp-splash) {
 }
 
 .tuner-ref-select {
-  font-family: var(--mono);
-  font-size: 0.6rem;
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  padding: 2px 4px;
+  max-width: 100%;
 }
 
 .tuner-mute {
@@ -4644,7 +4654,7 @@ html:has(.bp-splash) {
 
 .scales-popover-title {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -4664,12 +4674,7 @@ html:has(.bp-splash) {
 }
 
 .scales-select {
-  font-family: var(--mono);
-  font-size: 0.6rem;
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  padding: 2px 4px;
+  max-width: 100%;
 }
 
 .scales-notes {
@@ -4776,10 +4781,11 @@ html:has(.bp-splash) {
   width: 780px;
   max-height: 580px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 14px;
   background: var(--panel);
-  border: 2px solid var(--line);
-  box-shadow: var(--shadow-hard-sm);
+  border: 1.5px solid var(--line);
+  box-shadow: 4px 4px 0 var(--line), 0 12px 32px rgba(16, 16, 16, 0.18);
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -4813,7 +4819,7 @@ html:has(.bp-splash) {
 
 .chords-popover-title {
   font-family: var(--font-display);
-  font-weight: 400;
+  font-weight: 700;
   font-size: 0.78rem;
   letter-spacing: 0.06em;
   text-transform: uppercase;
@@ -4840,12 +4846,7 @@ html:has(.bp-splash) {
 }
 
 .chords-select {
-  font-family: var(--mono);
-  font-size: 0.6rem;
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line);
-  padding: 2px 4px;
+  max-width: 100%;
 }
 
 .chords-mode {
@@ -4883,10 +4884,12 @@ html:has(.bp-splash) {
 
 .chords-body {
   display: grid;
-  grid-template-columns: 270px minmax(0, 1fr);
+  grid-template-columns: 250px minmax(0, 1fr);
   gap: 12px;
   align-items: start;
 }
+
+.chords-body > * { min-width: 0; }
 
 .chords-suggestions {
   display: flex;
@@ -5583,7 +5586,8 @@ html:has(.bp-splash) {
 .chords-fretboard-scroll {
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  padding: 5px;
+  padding: 5px 8px 6px;
+  scroll-padding-right: 8px;
   border: 2px solid var(--line);
   background: var(--panel);
 }
@@ -6008,9 +6012,9 @@ html:has(.bp-splash) {
 .quick-bar {
   position: relative;
   width: 100%;
-  height: 56px;
+  height: auto;
   background: var(--bg);
-  border-bottom: 3px solid var(--line);
+  border-bottom: 2px solid var(--line);
   pointer-events: none;
   transform: translateY(-100%);
   visibility: hidden;
@@ -6032,12 +6036,22 @@ html:has(.bp-splash) {
   display: flex;
   align-items: center;
   gap: 14px;
-  height: 100%;
-  padding: 0 30px;
+  min-height: 60px;
+  padding: 8px 20px;
 }
 
 .quick-bar-index {
   flex-shrink: 0;
+}
+
+.quick-bar-label {
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  white-space: nowrap;
 }
 
 /* The tool cluster: same buttons as the header, sat on the baseline row. */
@@ -6187,9 +6201,8 @@ html:has(.bp-splash) {
 }
 
 .song-empty-card {
-  border: 2px solid var(--line);
+  border: 1px solid var(--line);
   background: var(--panel);
-  box-shadow: var(--shadow-hard);
   padding: 18px 20px;
 }
 
@@ -6197,7 +6210,7 @@ html:has(.bp-splash) {
   margin: 0 0 6px;
   font-family: var(--font-display);
   font-size: 0.9rem;
-  font-weight: 400;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.08em;
 }
@@ -6216,26 +6229,38 @@ html:has(.bp-splash) {
 }
 
 .song-template-btn {
+  height: auto;
+  min-height: 72px;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 4px;
+  justify-content: flex-start;
+  gap: 5px;
   min-width: 170px;
-  padding: 10px 12px;
+  padding: 12px 14px;
   text-align: left;
+  white-space: normal;
+  text-transform: none;
 }
 
 .song-template-btn strong {
   font-family: var(--font-display);
-  font-size: 0.75rem;
-  font-weight: 400;
+  font-size: 0.76rem;
+  font-weight: 800;
   text-transform: uppercase;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
+  color: var(--ink);
 }
 
 .song-template-btn span {
-  font-size: 0.7rem;
-  color: var(--ink-3);
+  font-family: var(--font);
+  font-size: 0.74rem;
+  font-weight: 400;
+  text-transform: none;
+  letter-spacing: normal;
+  line-height: 1.35;
+  color: var(--ink-2);
 }
 
 .song-header {
@@ -6265,7 +6290,6 @@ html:has(.bp-splash) {
   color: var(--ink-3);
 }
 
-.song-field select,
 .song-field input {
   height: 30px;
   border: 2px solid var(--line);
@@ -6306,6 +6330,10 @@ html:has(.bp-splash) {
   font-family: var(--mono);
   font-size: 0.68rem;
   color: var(--ink-2);
+}
+
+.song-tempo-hint {
+  flex: 1 1 100%;
 }
 
 .song-new {
@@ -6409,10 +6437,10 @@ html:has(.bp-splash) {
   color: var(--on-ink);
 }
 
-/* Song rehearsal (0066): the click-only transport bar and its live
-   highlight. Cobalt marks the current state; is-selected stays the
-   user's choice, so the two are deliberately different. */
-.song-rehearsal {
+/* One transport bar (0068 pass): the run actions, a single prominent Stop,
+   and the shared "now" readout for playback, practice and capture. Cobalt
+   marks the current state; is-selected stays the user's choice. */
+.song-transport {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -6423,88 +6451,143 @@ html:has(.bp-splash) {
   box-shadow: var(--shadow-hard-sm);
 }
 
-.song-rehearsal-actions {
+.song-transport-stop {
+  min-width: 92px;
+  border-color: var(--rec-dark);
+  background: var(--rec);
+  color: var(--on-ink);
+  font-weight: 700;
+}
+
+.song-play-hint,
+.song-shortcut-hint {
+  flex: 1 1 100%;
+}
+
+.song-now {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  align-items: center;
+  gap: 6px 14px;
+  min-width: 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--accent);
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  color: var(--ink-2);
 }
 
-.song-rehearsal-stop {
-  border-color: var(--accent);
-  color: var(--accent-ink);
+.song-capture-banner .song-now {
+  flex: 1 1 100%;
+  border-left-color: var(--rec-dark);
 }
 
-.song-rehearsal-readout {
+.song-now-where {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 10px;
   min-width: 0;
-  font-family: var(--mono);
-  font-size: 0.68rem;
-  color: var(--ink-2);
 }
 
-.song-rehearsal-readout.is-running {
+.song-now-section {
+  font-family: var(--font-display);
+  font-size: 0.95rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--ink);
 }
 
-.song-rehearsal-countin {
-  color: var(--warn-ink);
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-}
-
-.song-rehearsal-section {
-  font-family: var(--font-display);
-  font-size: 0.72rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-}
-
-.song-rehearsal-bar-song {
+.song-now-bar {
+  font-size: 0.8rem;
   color: var(--ink-3);
 }
 
-.song-rehearsal-chord {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  margin-left: auto;
-  padding: 2px 10px;
-  border-left: 2px solid var(--accent);
+.song-now.is-capture .song-now-bar {
+  color: var(--warn-ink);
+  font-weight: 700;
 }
 
-.song-rehearsal-chord strong {
+.song-now-chord,
+.song-now-next {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.song-now-label {
+  font-size: 0.58rem;
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  color: var(--ink-3);
+}
+
+.song-now-chord strong {
   font-family: var(--font-display);
-  font-size: 1.15rem;
+  font-size: 2rem;
   font-weight: 400;
-  line-height: 1.1;
+  line-height: 1.05;
   color: var(--accent-ink);
 }
 
-.song-rehearsal-chord span {
-  font-size: 0.66rem;
+.song-now-next span:not(.song-now-label) {
+  color: var(--ink);
+  font-size: 1.05rem;
+  font-weight: 700;
+}
+
+.song-now-chord-name {
+  font-size: 0.75rem;
   color: var(--ink-3);
 }
 
 /* The running section's lyrics (0067): its own full-width line under the
-   chord readout so the chord block keeps its place, capped and scrolled. */
-.song-rehearsal-lyrics {
+   chords so the readout keeps its place, capped and scrolled. A step larger
+   than the body text so it reads from playing distance. */
+.song-now-lyrics {
   flex: 1 1 100%;
-  max-height: 5.5em;
+  max-height: 7em;
   overflow-y: auto;
   padding-left: 8px;
   border-left: 2px solid var(--line);
   color: var(--ink-2);
-  font-size: 0.72rem;
-  line-height: 1.4;
+  font-size: 1rem;
+  line-height: 1.45;
   white-space: pre-wrap;
 }
 
-.song-rehearsal-warn {
-  color: var(--warn-ink);
+.song-arrangement-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.song-arrangement-progress {
+  height: 4px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.song-arrangement-progress span {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transition: width 80ms linear;
+}
+
+.song-block-foot {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.song-block-take {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
 }
 
 .song-block.is-current {
@@ -6599,6 +6682,20 @@ html:has(.bp-splash) {
   white-space: nowrap;
 }
 
+.song-row-take {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 auto;
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  background: transparent;
+}
+
+.song-row-take.has-take {
+  border-color: var(--accent);
+  background: var(--accent);
+}
+
 .song-row-badge {
   margin-left: auto;
   padding: 1px 4px;
@@ -6607,11 +6704,6 @@ html:has(.bp-splash) {
   font-family: var(--mono);
   font-size: 0.55rem;
   letter-spacing: 0.08em;
-}
-
-.song-row-move {
-  display: flex;
-  border-left: 2px solid var(--line);
 }
 
 .song-icon-btn {
@@ -6623,10 +6715,6 @@ html:has(.bp-splash) {
   font-family: var(--mono);
   font-size: 0.72rem;
   cursor: pointer;
-}
-
-.song-icon-btn:first-child {
-  border-left: none;
 }
 
 .song-icon-btn:hover:not(:disabled) {
@@ -6659,11 +6747,43 @@ html:has(.bp-splash) {
   flex: 1 1 160px;
 }
 
-.song-presets,
-.song-suggest {
+.song-editor-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Clear text actions (Remove section, Take delete): two-step, no icon
+   column. The danger state is explicit rather than a bare "!". */
+.song-text-btn {
+  padding: 3px 2px;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.64rem;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.song-text-btn:hover {
+  color: var(--ink);
+}
+
+.song-text-btn.is-danger {
+  color: var(--rec-dark);
+  font-weight: 700;
+}
+
+.song-fill {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  flex: 1 1 100%;
+  align-items: center;
 }
 
 .song-chip {
@@ -6729,6 +6849,11 @@ html:has(.bp-splash) {
   color: var(--accent-ink);
 }
 
+.song-chord-cell.is-picker {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
 .song-chord-cell:hover {
   border-color: var(--accent);
 }
@@ -6784,6 +6909,16 @@ html:has(.bp-splash) {
   background: var(--accent-dim);
 }
 
+.song-chord-option.is-assigned {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-ink);
+}
+
+.song-chord-option.is-assigned .song-chord-roman {
+  color: var(--on-ink);
+}
+
 .song-chord-roman {
   font-family: var(--mono);
   font-size: 0.6rem;
@@ -6812,20 +6947,6 @@ html:has(.bp-splash) {
   gap: 8px;
 }
 
-.song-link-badge {
-  padding: 1px 5px;
-  border: 2px solid var(--line);
-  font-family: var(--mono);
-  font-size: 0.55rem;
-  letter-spacing: 0.08em;
-}
-
-.song-link-badge.is-playing {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-ink);
-}
-
 .song-recording-card {
   display: flex;
   flex-direction: column;
@@ -6833,34 +6954,6 @@ html:has(.bp-splash) {
   padding: 8px 10px;
   border: 2px solid var(--line);
   background: var(--bg);
-}
-
-.song-recording-title {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.song-recording-title strong {
-  font-size: 0.78rem;
-}
-
-.song-recording-title span {
-  font-family: var(--mono);
-  font-size: 0.62rem;
-  color: var(--ink-3);
-}
-
-.song-recording-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6px;
-}
-
-.song-attach {
-  border-color: var(--accent);
-  color: var(--accent-ink);
 }
 
 .song-link-picker input[type="search"] {
@@ -6903,8 +6996,223 @@ html:has(.bp-splash) {
   color: var(--ink-3);
 }
 
-/* A linked recording's stored tempo differs from the song's. */
-.song-recording-title .song-tempo-warn {
+/* Song takes and in-tab capture (0068) */
+.song-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--warn);
+  background: var(--panel-2);
+  color: var(--warn-ink);
+  font-size: 0.72rem;
+}
+.song-save {
+  min-width: 74px;
+}
+
+.song-save.is-saved {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-ink);
+}
+
+.song-capture-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 2px solid var(--warn);
+  background: var(--panel-2);
+  position: sticky;
+  top: 0;
+  z-index: 3;
+}
+
+.song-capture-banner.is-recording {
+  border-color: var(--rec-dark);
+  background: var(--accent-dim);
+}
+
+/* Only the changing status text/track lives in the live region; the now
+   readout is a sibling so its lyrics and chords are not re-announced. */
+.song-capture-live {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.song-capture-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.song-capture-dot {
+  width: 10px;
+  height: 10px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: var(--warn);
+}
+
+.song-capture-banner.is-recording .song-capture-dot {
+  background: var(--rec-dark);
+  animation: status-blink 1.2s linear infinite;
+}
+
+.song-capture-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 150px;
+}
+
+.song-capture-copy strong {
+  font-family: var(--mono);
+  font-size: 0.75rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.song-capture-copy span {
+  font-size: 0.72rem;
+  color: var(--ink-3);
+}
+
+.song-capture-track {
+  flex: 1;
+  height: 8px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  overflow: hidden;
+}
+
+.song-capture-track span {
+  display: block;
+  height: 100%;
+  background: var(--warn);
+  transition: width 80ms linear;
+}
+
+.song-capture-banner.is-recording .song-capture-track span {
+  background: var(--rec-dark);
+}
+
+.song-capture-stop {
+  border-color: var(--rec-dark);
+  color: var(--rec-dark);
+  font-weight: 700;
+}
+.song-save-hint {
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+}
+
+.song-section-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 0;
+  border-top: 1px solid var(--line-soft);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.song-section-record {
+  border-color: var(--rec-dark);
+  color: var(--rec-dark);
+  font-weight: 700;
+}
+
+.song-take-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.song-take {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  gap: 2px 8px;
+  border: 1px solid var(--line-soft);
+  background: var(--panel);
+}
+
+.song-take.is-active {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.song-take-select {
+  flex: 1 1 220px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font-size: 0.74rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.song-take-select:hover {
+  background: var(--panel-2);
+}
+
+.song-take-dot {
+  font-size: 0.7rem;
+  color: var(--accent-ink);
+}
+
+.song-take-title {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.song-take-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 700;
+}
+
+.song-take-active {
+  padding: 0 4px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--on-ink);
+  font-family: var(--mono);
+  font-size: 0.55rem;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.song-take-delete {
+  align-self: center;
+  margin-right: 8px;
+}
+
+.song-take-warn {
+  flex: 1 1 100%;
+  padding: 0 8px 6px;
+}
+
+/* A stored tempo that differs from the song's. */
+.song-tempo-warn {
   color: var(--warn-ink);
   font-weight: 700;
 }
@@ -6926,18 +7234,11 @@ html:has(.bp-splash) {
   border-top: 2px solid var(--line);
 }
 
-.song-setlist-form {
+.song-footer-actions {
   display: flex;
   flex-wrap: wrap;
-  align-items: flex-end;
+  align-items: center;
   gap: 8px;
-}
-
-.song-setlist-form input {
-  height: 30px;
-  border: 2px solid var(--line);
-  background: var(--bg);
-  padding: 0 8px;
 }
 
 .song-delete.is-confirming {
@@ -6946,6 +7247,2219 @@ html:has(.bp-splash) {
   color: var(--on-ink);
 }
 
+.song-add {
+  position: relative;
+  align-self: flex-start;
+}
+
 .song-add-section {
   align-self: flex-start;
+}
+
+.song-add-menu {
+  position: absolute;
+  left: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 170px;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow-hard);
+  padding: 6px;
+}
+
+.song-add-option {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  text-align: left;
+  cursor: pointer;
+}
+
+.song-add-option:hover {
+  background: var(--panel-2);
+}
+
+.song-add-option:disabled {
+  color: var(--ink-3);
+  cursor: default;
+  opacity: 0.6;
+}
+
+.song-add-option:disabled:hover {
+  background: transparent;
+}
+
+.song-add-bars {
+  color: var(--ink-3);
+  font-size: 0.6rem;
+}
+
+/* ============================================================
+   Unified selects
+   One control vocabulary for every <select> in the app: square,
+   ink hairline, mono readout and a fixed disclosure caret. Appended
+   last so it wins the cascade over the component rules above.
+   ============================================================ */
+
+.app select,
+.ui-overlay select,
+select,
+select.midi-device-select,
+select.looper-length-select,
+select.chords-select,
+.snippet-toolbar-select select,
+.snippet-bulk-select select {
+  appearance: none;
+  -webkit-appearance: none;
+  border-radius: 0;
+  border: 1px solid var(--line);
+  background-color: var(--panel);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23141413' stroke-width='1.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 10px 6px;
+  height: 28px;
+  line-height: 1;
+  padding: 0 24px 0 8px;
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  text-transform: none;
+  vertical-align: middle;
+}
+
+select:focus { border-color: var(--accent); }
+select:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.snippet-toolbar-select select,
+.snippet-bulk-select select { height: 32px; padding: 0 26px 0 10px; }
+
+/* Final polish: avoid orphaned leading divider when MIDI group wraps onto row 2,
+   collapse idle looper meter slot, and unify library toolbar 1px hairlines. */
+.sync-group--midi {
+  border-left: none;
+  padding-left: 0;
+}
+
+.looper:not(.is-recording) .looper-meter {
+  display: none;
+}
+
+.snippet-search,
+.snippet-fav-filter,
+.snippet-tags-btn,
+.snippet-select-btn,
+.snippet-color-chip {
+  border-width: 1px;
+}
+
+/* Unified Analysis popover: 3-band studio workbench */
+.chords-popover {
+  width: 820px;
+  max-height: 660px;
+  padding: 14px 16px 16px;
+  gap: 12px;
+}
+
+.chords-popover-header {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.chords-close-btn {
+  border: 1px solid var(--line-mid);
+  width: 26px;
+  height: 26px;
+}
+
+.chords-close-btn:hover {
+  border-color: var(--line);
+}
+
+.chords-stage {
+  display: grid;
+  grid-template-columns: 248px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+}
+
+.chords-stage .chords-detected-card {
+  justify-content: space-between;
+  padding: 10px 12px;
+  border: 1px solid var(--line-mid);
+  border-left: 3px solid var(--line);
+  background: var(--panel-2);
+}
+
+.chords-stage .chords-detected-card.has-chord {
+  border-left-color: var(--accent);
+}
+
+.chords-detected-symbol {
+  font-weight: 800;
+  letter-spacing: -0.02em;
+}
+
+.chords-live-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line-soft);
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.chords-live-dot {
+  width: 6px;
+  height: 6px;
+  background: var(--line-mid);
+  flex-shrink: 0;
+}
+
+.chords-live-bar.is-live {
+  color: var(--accent-ink);
+}
+
+.chords-live-bar.is-live .chords-live-dot {
+  background: var(--accent);
+}
+
+.chords-piano-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chords-piano-box .chords-piano {
+  height: 98px;
+}
+
+.chords-fretboard-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.chords-scale-inline {
+  margin-left: 8px;
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.chords-scale-inline strong {
+  color: var(--accent-ink);
+}
+
+.chords-scale-inline.is-empty {
+  color: var(--ink-3);
+}
+
+.chords-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+.chords-pad-grid {
+  display: grid;
+  gap: 6px;
+}
+
+.chords-pad-grid--diatonic {
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+}
+
+.chords-pad-grid--borrowed {
+  grid-template-columns: repeat(auto-fill, minmax(124px, 1fr));
+}
+
+.chords-pad-grid .chords-suggestion {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 22px;
+  align-items: stretch;
+  border: 1px solid var(--line-mid);
+  background: var(--panel);
+}
+
+.chords-pad-grid .chords-suggestion:hover {
+  border-color: var(--line);
+}
+
+.chords-pad-grid .chords-suggestion.is-match {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.chords-pad-grid .chords-suggestion.is-exact {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+
+.chords-pad-grid .chords-suggestion-load {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: flex-start;
+  gap: 3px;
+  padding: 6px 8px;
+  min-width: 0;
+  height: auto;
+  text-align: left;
+}
+
+.chords-pad-grid .chords-suggestion-roman {
+  font-size: 0.56rem;
+  min-width: 0;
+  line-height: 1;
+}
+
+.chords-pad-grid .chords-suggestion-main {
+  gap: 1px;
+}
+
+.chords-pad-grid .chords-suggestion-name {
+  font-size: 0.78rem;
+  font-weight: 800;
+  line-height: 1.15;
+}
+
+.chords-pad-grid .chords-suggestion-notes {
+  font-size: 0.54rem;
+  line-height: 1.2;
+}
+
+.chords-pad-grid .chords-suggestion-tag,
+.chords-pad-grid .chords-suggestion-match {
+  display: none;
+}
+
+.chords-pad-grid .chords-suggestion-add {
+  width: 22px;
+  border-left: 1px solid var(--line-soft);
+  font-size: 0.72rem;
+}
+
+.chords-scale-chips--grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chords-note.is-live {
+  background: var(--accent) !important;
+  color: var(--on-ink) !important;
+  border-color: var(--accent-strong) !important;
+  box-shadow: inset 0 0 0 1px var(--on-ink);
+}
+
+/* ============================================================
+   DAW Split-Workspace Shell
+   Fixed-viewport workstation: permanent Top Console Bar, 2-column
+   split workspace (Record + collapsible FX Rack on left, Library
+   rail on right), and slim Bottom Status Bar.
+   ============================================================ */
+
+.app.daw-shell {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.daw-topbar {
+  position: relative;
+  z-index: 45;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--line);
+  flex-shrink: 0;
+}
+
+.daw-brand {
+  gap: 9px;
+  flex-shrink: 0;
+}
+
+.daw-brand .app-logo {
+  width: 30px;
+  height: 30px;
+  padding: 3px;
+}
+
+.daw-brand .app-brand-text h1 {
+  font-size: 1.05rem;
+  letter-spacing: 0.04em;
+}
+
+/* Compact horizontal monitor console inside the top bar */
+.console-monitor {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  flex: 1 1 auto;
+  justify-content: center;
+  min-width: 0;
+}
+
+.console-cell {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 11px;
+  border-right: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+
+.console-cell:last-child {
+  border-right: none;
+}
+
+.console-knob {
+  gap: 0;
+}
+
+.console-knob .knob-shell {
+  width: 30px;
+  height: 30px;
+}
+
+.console-knob .knob-value,
+.console-knob .knob-label {
+  display: none;
+}
+
+.console-readout {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  width: 74px;
+}
+
+.console-readout--tempo {
+  width: 32px;
+  gap: 1px;
+}
+
+.console-readout--compact {
+  width: 46px;
+  gap: 1px;
+}
+
+.console-readout-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.console-label {
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  line-height: 1;
+}
+
+.console-value {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.console-value i {
+  font-style: normal;
+  font-size: 0.52rem;
+  color: var(--ink-3);
+  margin-left: 1px;
+}
+
+.console-meter .level-meter-track {
+  height: 7px;
+}
+
+.console-tap-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 0.58rem;
+}
+
+.console-lamp {
+  justify-content: flex-start;
+  font-size: 0.56rem;
+  letter-spacing: 0.1em;
+}
+
+.console-guard {
+  height: 26px;
+  padding: 0 8px;
+  font-size: 0.58rem;
+}
+
+.console-guard-caret {
+  height: 26px;
+  width: 20px;
+}
+
+.console-cell--guard .guard-popover {
+  left: auto;
+  right: 0;
+  top: calc(100% + 8px);
+}
+
+.daw-topbar .header-tools {
+  flex-shrink: 0;
+  gap: 6px;
+}
+
+.daw-topbar .header-tool,
+.daw-topbar .shortcut-help > summary {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.6rem;
+  display: inline-flex;
+  align-items: center;
+}
+
+/* Main 2-column split workspace */
+.daw-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  overflow: hidden;
+}
+
+.daw-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+
+.daw-record-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.daw-pane-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+/* Collapsible FX Chains dock pinned below Record */
+.daw-fx-dock {
+  flex-shrink: 0;
+  border-top: 2px solid var(--line);
+  background: var(--panel);
+  padding: 10px 18px 12px;
+  max-height: 265px;
+  overflow-y: auto;
+}
+
+.daw-fx-dock.is-collapsed {
+  padding: 7px 18px;
+  max-height: none;
+  overflow: visible;
+}
+
+.daw-fx-dock .fx-chain .section-header {
+  border-top: none;
+  padding-top: 0;
+  margin-bottom: 8px;
+}
+
+.daw-fx-dock.is-collapsed .fx-chain .section-header {
+  margin-bottom: 0;
+}
+
+.fx-dock-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--line-mid);
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.fx-dock-toggle:hover {
+  border-color: var(--line);
+  background: var(--panel-2);
+}
+
+.daw-fx-dock .fx-chain-empty {
+  padding: 14px 16px;
+  margin: 0;
+}
+
+/* Right Library rail */
+.daw-library-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 2px solid var(--line);
+  background: var(--panel);
+  overflow: hidden;
+}
+
+.daw-library-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+
+.daw-library-folder {
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  flex-shrink: 0;
+}
+
+.daw-library-folder .library-folder {
+  padding: 8px 10px;
+  gap: 8px;
+  border-color: var(--line-mid);
+  background: var(--bg);
+}
+
+.daw-library-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 16px;
+}
+
+.daw-library-rail .section-header--minor {
+  margin-bottom: 8px;
+  padding-bottom: 5px;
+}
+
+.daw-library-rail .snippet-toolbar {
+  gap: 6px;
+}
+
+.daw-library-rail .snippet-search {
+  min-width: 100%;
+  height: 30px;
+}
+
+.daw-library-rail .snippet-toolbar-select select,
+.daw-library-rail .snippet-fav-filter,
+.daw-library-rail .snippet-tags-btn,
+.daw-library-rail .snippet-select-btn {
+  height: 28px;
+  font-size: 0.6rem;
+  padding: 0 8px;
+}
+
+.daw-library-rail .snippet-grid {
+  grid-template-columns: 1fr;
+}
+
+/* Bottom status bar (clears bottom-right zoom pill & resize grip) */
+.daw-statusbar {
+  margin-top: 0;
+  padding: 6px 184px 6px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  flex-shrink: 0;
+  min-height: 36px;
+}
+
+.daw-statusbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.daw-statusbar .plugins-help > summary,
+.daw-statusbar .diagnostics-help > summary {
+  padding: 4px 8px;
+  border-width: 1px;
+}
+
+/* Keep bottom-right zoom widget tidy inside the status bar height */
+.ui-shell-controls {
+  bottom: 4px;
+  right: 44px;
+}
+
+.ui-zoom-control button,
+.ui-maximise {
+  height: 26px;
+}
+
+/* ============================================================
+   DAW Split-Workspace Layout
+   Fixed-viewport workstation: top console bar, record pane + FX
+   dock, library rail, status bar. No whole-page scrolling.
+   ============================================================ */
+
+.app.daw-shell {
+  height: 100%;
+  min-height: 0;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.daw-topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 8px 16px;
+  background: var(--panel);
+  border-bottom: 2px solid var(--line);
+  flex-shrink: 0;
+  position: relative;
+  z-index: 40;
+}
+
+.daw-topbar .app-brand { gap: 10px; }
+.daw-topbar .app-logo { width: 32px; height: 32px; padding: 4px; }
+.daw-topbar .app-brand-text h1 {
+  font-size: 1.12rem;
+  line-height: 1;
+  letter-spacing: 0.06em;
+}
+.daw-topbar .app-brand-text p { display: none; }
+.daw-topbar .header-tools { align-items: center; gap: 8px; }
+.daw-topbar .console-monitor { flex: 1 1 auto; justify-content: center; min-width: 0; }
+
+/* Compact console monitor: 30px dials + stacked label/value/hairline meter */
+.console-monitor {
+  display: flex;
+  align-items: center;
+  gap: 0;
+  min-width: 0;
+}
+.console-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-right: 1px solid var(--line-soft);
+  min-width: 0;
+}
+.console-monitor > .console-cell:first-child { padding-left: 0; }
+.console-monitor > .console-cell:last-child { border-right: none; padding-right: 0; }
+.console-cell--tempo { gap: 8px; }
+.console-cell--guard { position: relative; gap: 8px; }
+.console-knob { gap: 0; }
+.console-knob .knob-shell { width: 30px; height: 30px; }
+.console-knob .knob-value,
+.console-knob .knob-label { display: none; }
+.console-readout {
+  display: grid;
+  grid-template-rows: 10px 13px 7px;
+  align-content: center;
+  gap: 2px;
+  width: 62px;
+}
+.console-cell--tempo .console-readout { width: auto; min-width: 32px; grid-template-rows: 10px 13px; }
+.console-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 0.52rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  line-height: 1;
+  white-space: nowrap;
+}
+.console-value {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  line-height: 1;
+  white-space: nowrap;
+}
+.console-value i { margin-left: 3px; font-style: normal; font-weight: 400; font-size: 0.5rem; color: var(--ink-3); }
+.console-value.is-blank { visibility: hidden; }
+.console-meter-spacer { height: 7px; }
+.console-meter .level-meter-track { height: 7px; border-width: 1px; }
+.console-meter .level-meter-clip { top: 0; right: 0; bottom: 0; width: 6px; }
+.console-lamp { width: 6px; height: 6px; border-radius: 50%; background: var(--line-soft); flex-shrink: 0; }
+.console-lamp.is-on { background: var(--rec); box-shadow: 0 0 5px var(--rec); animation: status-blink 1.2s linear infinite; }
+.console-tap { height: 26px; padding: 0 10px; border-width: 1px; font-size: 0.58rem; }
+.console-cell--guard .guard-popover { top: calc(100% + 6px); right: 0; left: auto; }
+
+.daw-workspace {
+  flex: 1 1 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  overflow: hidden;
+}
+.daw-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+.daw-record-pane {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.daw-fx-dock {
+  flex-shrink: 0;
+  border-top: 2px solid var(--line);
+  background: var(--bg);
+  padding: 10px 18px 12px;
+  max-height: 260px;
+  overflow-y: auto;
+}
+.daw-fx-dock.is-collapsed {
+  padding: 8px 18px;
+  max-height: none;
+  overflow: visible;
+}
+.daw-fx-dock .fx-chain .section-header {
+  border-top: none;
+  padding-top: 0;
+  margin-bottom: 8px;
+}
+.daw-fx-dock .fx-chain.is-collapsed .section-header { margin-bottom: 0; }
+.fx-chain.is-collapsed .fx-chain-help,
+.fx-chain.is-collapsed .fx-chain-empty,
+.fx-chain.is-collapsed .fx-chain-panels { display: none; }
+
+.fx-collapse-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.fx-collapse-toggle:hover { background: var(--btn-hover-bg); }
+
+.daw-library-rail {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  border-left: 2px solid var(--line);
+  background: var(--panel);
+  overflow: hidden;
+}
+.daw-library-head {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  gap: 10px;
+  flex-shrink: 0;
+  padding: 12px 12px 10px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.daw-library-title-row { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.daw-library-title-row .bp-section-title { white-space: nowrap; }
+.daw-library-title-row .library-import-btn { margin-left: auto; }
+.daw-library-body {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 10px 12px 14px;
+}
+.daw-library-rail .snippet-grid { grid-template-columns: 1fr; }
+
+.daw-statusbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 5px 180px 5px 16px;
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+  flex-shrink: 0;
+  position: relative;
+  z-index: 30;
+}
+.daw-statusbar .app-footer-note { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.daw-statusbar-actions { display: flex; align-items: center; gap: 8px; flex-shrink: 0; }
+.daw-statusbar .plugins-help > summary,
+.daw-statusbar .diagnostics-help > summary {
+  border-width: 1px;
+  padding: 3px 8px;
+  font-size: 0.56rem;
+}
+.daw-statusbar .plugins-panel,
+.daw-statusbar .diagnostics-panel { z-index: 60; }
+
+/* Header popovers open below the top bar, above the workspace. */
+.daw-topbar .tuner-popover,
+.daw-topbar .scales-popover,
+.daw-topbar .chords-popover,
+.daw-topbar .shortcut-list {
+  z-index: 60;
+}
+
+/* Final DAW topbar & sync-strip polish: guarantee zero horizontal collision
+   at 1140px design width and remove orphaned leading divider on wrapped row 2. */
+.daw-topbar .console-monitor {
+  gap: 0;
+  overflow: visible;
+}
+
+.daw-topbar .console-cell,
+.daw-topbar .header-knobs > * {
+  padding: 0 7px;
+  gap: 6px;
+}
+
+.daw-topbar .console-readout {
+  width: 64px;
+  gap: 3px;
+}
+
+.daw-topbar .console-readout--tempo {
+  width: 30px;
+}
+
+.daw-topbar .console-readout--compact {
+  width: 44px;
+}
+
+.daw-topbar .monitor-guard-value {
+  display: none;
+}
+
+.daw-topbar .tap-btn {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 0.58rem;
+}
+
+.sync-strip .sync-group--midi {
+  border-left: none;
+  padding-left: 0;
+}
+
+/* ============================================================
+   Resizable Split Panes & Compact Partial-Window Fit
+   ============================================================ */
+
+.daw-workspace {
+  grid-template-columns: minmax(0, 1fr) 6px var(--daw-library-width, 320px);
+}
+
+.daw-workspace.is-resizing-library {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.daw-workspace.is-resizing-fx {
+  cursor: row-resize;
+  user-select: none;
+}
+
+.daw-splitter {
+  position: relative;
+  background: var(--line-soft);
+  flex-shrink: 0;
+  touch-action: none;
+  transition: background 0.08s linear;
+}
+
+.daw-splitter::after {
+  content: "";
+  position: absolute;
+  background: var(--line-mid);
+  transition: background 0.08s linear;
+}
+
+.daw-splitter--v {
+  width: 6px;
+  cursor: col-resize;
+  border-left: 1px solid var(--line);
+  border-right: 1px solid var(--line-soft);
+}
+
+.daw-splitter--v::after {
+  top: 50%;
+  left: 50%;
+  width: 2px;
+  height: 36px;
+  transform: translate(-50%, -50%);
+}
+
+.daw-splitter--h {
+  height: 6px;
+  width: 100%;
+  cursor: row-resize;
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.daw-splitter--h::after {
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 2px;
+  transform: translate(-50%, -50%);
+}
+
+.daw-splitter:hover,
+.daw-splitter.is-active,
+.daw-splitter:focus-visible {
+  background: var(--accent-dim);
+  outline: none;
+}
+
+.daw-splitter:hover::after,
+.daw-splitter.is-active::after,
+.daw-splitter:focus-visible::after {
+  background: var(--accent);
+}
+
+/* Remove duplicate borders now owned by the splitters */
+.daw-library-rail {
+  border-left: none;
+}
+
+.daw-fx-dock {
+  border-top: none;
+  max-height: none;
+}
+
+.daw-fx-dock.is-collapsed {
+  border-top: 1px solid var(--line);
+}
+
+/* Compact workstation sizing so partial windows (1060x720) never overflow */
+.daw-topbar {
+  padding: 6px 12px;
+  gap: 8px;
+}
+
+.daw-brand .app-logo {
+  width: 26px;
+  height: 26px;
+}
+
+.daw-brand .app-brand-text h1 {
+  font-size: 0.94rem;
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
+.daw-statusbar {
+  padding-right: 245px;
+  min-height: 38px;
+}
+
+.daw-topbar .console-cell {
+  padding: 0 6px;
+  gap: 5px;
+}
+
+.daw-topbar .console-knob .knob-shell {
+  width: 26px;
+  height: 26px;
+}
+
+.daw-topbar .console-readout {
+  width: 58px;
+}
+
+.daw-topbar .console-readout--tempo {
+  width: 26px;
+}
+
+.daw-topbar .console-readout--compact {
+  width: 40px;
+}
+
+.daw-record-pane {
+  padding: 10px 14px 12px;
+  gap: 10px;
+}
+
+.daw-record-pane .sync-strip {
+  padding: 6px 10px;
+  gap: 6px 10px;
+}
+
+.daw-record-pane .looper {
+  padding: 12px 14px;
+  gap: 12px;
+}
+
+.daw-record-pane .looper-timeline {
+  height: 74px;
+}
+
+.daw-record-pane .looper-settings {
+  padding-top: 10px;
+  gap: 10px 14px;
+}
+
+.daw-record-pane .transport {
+  padding: 12px 16px;
+  gap: 18px;
+}
+
+.daw-record-pane .transport-time-value {
+  font-size: 1.85rem;
+}
+
+.daw-record-pane .rec-button {
+  width: 48px;
+  height: 48px;
+}
+
+.daw-fx-dock {
+  padding: 8px 14px 10px;
+}
+
+.daw-fx-dock .fx-chain-help {
+  margin: 0 0 8px 0;
+  padding: 4px 10px;
+  font-size: 0.7rem;
+}
+
+.daw-fx-dock .fx-chain-empty {
+  padding: 10px 12px;
+  font-size: 0.74rem;
+}
+
+/* ============================================================
+   Compact Record & Looper Density (usable down to small sizes)
+   ============================================================ */
+
+.daw-record-pane {
+  padding: 8px 12px 10px;
+  gap: 8px;
+}
+
+.daw-record-pane .bp-section-body {
+  gap: 8px;
+}
+
+.daw-record-pane .recording-tab {
+  height: 26px;
+  padding: 0 14px;
+  font-size: 0.66rem;
+}
+
+.daw-record-pane .sync-strip {
+  padding: 4px 8px;
+  gap: 4px 8px;
+}
+
+.daw-record-pane .sync-toggle,
+.daw-record-pane .sync-text {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 0.58rem;
+}
+
+.daw-record-pane .sync-device .midi-device-select {
+  height: 24px;
+  font-size: 0.6rem;
+}
+
+.daw-record-pane .sync-click-knob .knob-shell {
+  width: 26px;
+  height: 26px;
+}
+
+.daw-record-pane .sync-strip .sync-click-knob {
+  grid-template-columns: 26px auto;
+  margin: 0 3px;
+}
+
+/* Compact Take transport */
+.daw-record-pane .transport {
+  padding: 10px 14px;
+  gap: 16px;
+}
+
+.daw-record-pane .rec-button {
+  width: 40px;
+  height: 40px;
+}
+
+.daw-record-pane .rec-glyph {
+  width: 14px;
+  height: 14px;
+}
+
+.daw-record-pane .transport-time-value {
+  font-size: 1.6rem;
+}
+
+.daw-record-pane .transport-group {
+  padding-left: 16px;
+}
+
+/* Compact Looper: single-line header, sleek timeline, single-row settings */
+.daw-record-pane .looper {
+  padding: 10px 12px;
+  gap: 9px;
+}
+
+.daw-record-pane .looper-header {
+  gap: 12px;
+}
+
+.daw-record-pane .looper-header > div:first-child {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+}
+
+.daw-record-pane .looper-header h2 {
+  margin: 0;
+  font-size: 0.82rem;
+}
+
+.daw-record-pane .looper-header p {
+  font-size: 0.7rem;
+}
+
+.daw-record-pane .looper-state {
+  padding: 2px 8px;
+  font-size: 0.58rem;
+  border-width: 1px;
+}
+
+.daw-record-pane .looper-timeline {
+  height: 58px;
+  border-width: 1px;
+}
+
+.daw-record-pane .looper-controls {
+  gap: 10px;
+}
+
+.daw-record-pane .looper-record-button {
+  width: 36px;
+  height: 36px;
+}
+
+.daw-record-pane .looper-record-dot {
+  width: 12px;
+  height: 12px;
+}
+
+.daw-record-pane .looper-primary-controls .btn-sm {
+  height: 26px;
+  padding: 0 9px;
+  font-size: 0.62rem;
+}
+
+.daw-record-pane .looper-settings {
+  padding-top: 8px;
+  gap: 8px 12px;
+  align-items: center;
+}
+
+.daw-record-pane .looper-setting {
+  gap: 10px;
+  align-items: center;
+}
+
+.daw-record-pane .looper-setting:not(:last-child) {
+  padding-right: 12px;
+}
+
+.daw-record-pane .looper-level-cell {
+  width: 76px;
+  gap: 4px;
+}
+
+.daw-record-pane .looper-settings .knob-shell {
+  width: 34px;
+  height: 34px;
+}
+
+.daw-record-pane .looper-settings .knob-value {
+  font-size: 0.64rem;
+}
+
+.daw-record-pane .looper-settings .knob-label {
+  font-size: 0.52rem;
+}
+
+.daw-record-pane .looper-setting--toggles {
+  gap: 5px;
+  align-items: flex-start;
+}
+
+.daw-record-pane .looper-loop-switch {
+  font-size: 0.58rem;
+  gap: 6px;
+}
+
+.daw-record-pane .looper-switch {
+  width: 26px;
+  height: 15px;
+  border-width: 1px;
+}
+
+.daw-record-pane .looper-switch::after {
+  width: 9px;
+  height: 9px;
+  top: 2px;
+  left: 2px;
+}
+
+.daw-record-pane .looper-loop-switch input:checked + .looper-switch::after {
+  transform: translateX(11px);
+}
+
+.daw-record-pane .looper-stepper-label {
+  font-size: 0.52rem;
+}
+
+.daw-record-pane .looper-stepper-btn {
+  width: 22px;
+  height: 22px;
+  font-size: 0.78rem;
+  border-width: 1px;
+}
+
+.daw-record-pane .looper-stepper-value {
+  min-width: 20px;
+  font-size: 0.68rem;
+}
+
+.daw-record-pane .looper-length-select,
+.daw-record-pane .count-in-field input[type="number"] {
+  height: 24px;
+  font-size: 0.66rem;
+}
+
+/* Guarantee zero Top Console Bar collisions at 960px & clean sync-strip wrap
+   when the Library rail is dragged wide. */
+.daw-topbar {
+  padding: 5px 10px;
+  gap: 6px;
+}
+
+.daw-topbar .app-brand {
+  gap: 7px;
+  flex-shrink: 0;
+}
+
+.daw-topbar .app-logo {
+  width: 24px;
+  height: 24px;
+  padding: 3px;
+}
+
+.daw-topbar .app-brand-text h1 {
+  font-size: 0.86rem;
+  white-space: nowrap;
+  overflow-wrap: normal;
+  letter-spacing: 0.03em;
+}
+
+.daw-topbar .console-monitor {
+  flex: 1 1 auto;
+  justify-content: center;
+  min-width: 0;
+}
+
+.daw-topbar .console-cell,
+.daw-topbar .header-knobs > * {
+  padding: 0 5px;
+  gap: 4px;
+}
+
+.daw-topbar .console-readout {
+  width: 50px;
+}
+
+.daw-topbar .console-readout--tempo {
+  width: 24px;
+}
+
+.daw-topbar .console-readout--compact {
+  width: 36px;
+}
+
+.daw-topbar .console-guard {
+  padding: 0 6px;
+}
+
+.daw-topbar .header-tools {
+  gap: 4px;
+}
+
+.daw-topbar .header-tool,
+.daw-topbar .shortcut-help > summary {
+  height: 26px;
+  padding: 0 7px;
+  font-size: 0.56rem;
+}
+
+.daw-record-pane .sync-group {
+  flex-wrap: wrap;
+}
+
+/* ============================================================
+   Smart Record vs FX Rack Proportions + Studio Rack Modules
+   In Take/Loop mode (when FX is expanded & not manually resized),
+   Record hugs its compact content and FX Chains fills the main
+   lower studio floor — zero wasted void under Take/Loop!
+   ============================================================ */
+
+.daw-main[data-mode="take"]:not(.is-fx-collapsed):not(.is-fx-custom) .daw-record-pane {
+  flex: 0 1 auto;
+  max-height: 54%;
+}
+
+.daw-main[data-mode="loop"]:not(.is-fx-collapsed):not(.is-fx-custom) .daw-record-pane {
+  flex: 0 1 auto;
+  max-height: 64%;
+}
+
+.daw-main[data-mode="take"]:not(.is-fx-collapsed):not(.is-fx-custom) .daw-fx-dock,
+.daw-main[data-mode="loop"]:not(.is-fx-collapsed):not(.is-fx-custom) .daw-fx-dock {
+  flex: 1 1 0;
+  min-height: 180px;
+  display: flex;
+  flex-direction: column;
+}
+
+.daw-main[data-mode="song"]:not(.is-fx-collapsed):not(.is-fx-custom) .daw-fx-dock {
+  height: 190px;
+}
+
+.daw-fx-dock .fx-chain {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.daw-fx-dock .fx-chain-panels {
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 12px;
+  align-items: stretch;
+  padding-bottom: 4px;
+}
+
+/* Studio Rack Module (ChainPanel) */
+.fx-chain-panel {
+  flex: 0 0 328px;
+  padding: 0;
+  gap: 0;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.fx-chain-panel.is-solo {
+  border-color: var(--accent);
+}
+
+.fx-chain-panel.is-muted {
+  opacity: 0.72;
+}
+
+.fx-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--panel-2);
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.fx-strip-head .fx-chain-name {
+  flex: 1 1 auto;
+  min-width: 72px;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  background: transparent;
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.02em;
+  color: var(--ink);
+}
+
+.fx-strip-head .fx-chain-name:hover {
+  border-color: var(--line-mid);
+  background: var(--panel);
+}
+
+.fx-strip-head .fx-chain-name:focus {
+  border-color: var(--accent);
+  background: var(--panel);
+}
+
+.fx-strip-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.fx-add-plugin-btn {
+  height: 24px;
+  padding: 0 7px;
+  font-size: 0.58rem;
+}
+
+.fx-remove-chain-btn {
+  width: 24px;
+  height: 24px;
+}
+
+.fx-strip-routing {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  flex-wrap: wrap;
+}
+
+.fx-routing-left,
+.fx-routing-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fx-strip-routing .fx-input-checks {
+  padding: 1px 2px;
+  gap: 2px;
+  border: 1px solid var(--line-mid);
+  background: var(--bg);
+}
+
+.fx-strip-routing .fx-input-checks-label {
+  font-size: 0.52rem;
+  margin: 0 2px;
+}
+
+.fx-strip-routing .fx-input-chip {
+  min-width: 18px;
+  height: 18px;
+  font-size: 0.58rem;
+  padding: 0 3px;
+}
+
+/* Crisp hardware channel-strip micro-buttons (MIDI, Ch, Rec, S, M, Mon) */
+.fx-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  min-width: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--line-mid);
+  background: var(--panel);
+  color: var(--ink-2);
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: background 0.08s linear, color 0.08s linear, border-color 0.08s linear;
+}
+
+.fx-chip-btn:hover {
+  border-color: var(--line);
+  color: var(--ink);
+  background: var(--panel-2);
+}
+
+.fx-chip-btn.is-on {
+  background: var(--line);
+  border-color: var(--line);
+  color: var(--on-ink);
+}
+
+.fx-chip-btn--rec.is-on {
+  background: var(--rec);
+  border-color: var(--rec-dark);
+  color: var(--on-ink);
+}
+
+.fx-chip-btn--solo.is-on {
+  background: var(--accent);
+  border-color: var(--accent-strong);
+  color: var(--on-ink);
+}
+
+.fx-chip-btn--mon.is-on {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: var(--on-ink);
+}
+
+/* Row 3: Compact Output Level + Meter + CPU/Latency strip */
+.fx-strip-mix {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg);
+}
+
+.fx-strip-vol {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.fx-strip-vol .fx-volume-knob {
+  gap: 0;
+}
+
+.fx-strip-vol .fx-volume-knob .knob-shell {
+  width: 24px;
+  height: 24px;
+}
+
+.fx-strip-vol .fx-volume-knob .knob-value,
+.fx-strip-vol .fx-volume-knob .knob-label {
+  display: none;
+}
+
+.fx-strip-vol-readout {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  min-width: 40px;
+}
+
+.fx-strip-vol-readout i {
+  font-style: normal;
+  font-size: 0.52rem;
+  color: var(--ink-3);
+  margin-left: 1px;
+}
+
+.fx-strip-mix .fx-chain-meter {
+  flex: 1 1 60px;
+  min-width: 54px;
+}
+
+.fx-strip-telemetry {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--mono);
+  font-size: 0.56rem;
+  font-weight: 700;
+  color: var(--ink-3);
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Row 4: Plugin slot rack inside the card */
+.fx-strip-slots-wrap {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 7px 8px;
+  overflow-y: auto;
+}
+
+.fx-chain-panel .fx-available {
+  padding: 0 8px 7px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 6px;
+}
+
+.fx-chain-panel .fx-midi-channels {
+  margin: 6px 8px 0;
+  border-width: 1px;
+}
+
+/* ============================================================
+   Functional Zone Color System (Swiss / Braun / TE discipline)
+   Paper & ink stay ~92% of the surface; each studio zone gets
+   one muted, high-contrast functional accent so every module
+   reads at a glance without breaking the design language.
+   - Top Console / Live:  Cobalt   (#0033ff)
+   - 02 Record / Capture: Crimson  (#d91e18)
+   - 03 FX Chains / Tone: Teal     (#0f766e)
+   - 04 Library / Archive: Ochre   (#b45309)
+   ============================================================ */
+
+:root {
+  --zone-rec: #d91e18;
+  --zone-rec-bg: rgba(217, 30, 24, 0.045);
+  --zone-fx: #0f766e;
+  --zone-fx-ink: #0b5c56;
+  --zone-fx-bg: rgba(15, 118, 110, 0.06);
+  --zone-lib: #b45309;
+  --zone-lib-ink: #92400e;
+  --zone-lib-bg: rgba(180, 83, 9, 0.055);
+}
+
+/* 01 · Top Console Bar (Cobalt live accent) */
+.daw-topbar {
+  border-top: 3px solid var(--accent);
+}
+
+.daw-topbar .console-knob .knob-arc {
+  stroke: var(--accent);
+}
+
+.daw-topbar .header-tool.is-open {
+  background: var(--accent);
+  border-color: var(--accent-strong);
+  color: var(--on-ink);
+}
+
+/* 02 · Record Zone (Signal Crimson) */
+.daw-record-pane .section-index {
+  background: var(--zone-rec);
+  color: var(--on-ink);
+}
+
+.daw-record-pane .recording-tab.is-active {
+  background: var(--line);
+  color: var(--on-ink);
+  box-shadow: inset 0 -3px 0 var(--zone-rec);
+}
+
+.daw-record-pane .transport,
+.daw-record-pane .looper,
+.daw-record-pane .take-review,
+.daw-record-pane .song-empty-card,
+.daw-record-pane .song-header {
+  border-left: 3px solid var(--zone-rec);
+}
+
+.daw-record-pane .looper-header h2,
+.daw-record-pane .song-empty-card h3 {
+  color: var(--ink);
+}
+
+.daw-record-pane .sync-toggle.is-on {
+  background: var(--line);
+  border-color: var(--line);
+  color: var(--on-ink);
+  box-shadow: inset 3px 0 0 var(--accent);
+}
+
+/* 03 · FX Chains Rack (Studio Teal) */
+.daw-fx-dock {
+  background: linear-gradient(to bottom, var(--zone-fx-bg) 0, var(--zone-fx-bg) 40px, var(--panel) 40px);
+}
+
+.daw-fx-dock.is-collapsed {
+  background: var(--zone-fx-bg);
+}
+
+.daw-fx-dock .section-index {
+  background: var(--zone-fx);
+  color: var(--on-ink);
+}
+
+.daw-fx-dock .section-count {
+  background: var(--zone-fx);
+  color: var(--on-ink);
+}
+
+.daw-fx-dock .fx-chain-help {
+  border-left-color: var(--zone-fx);
+}
+
+.fx-chain-panel {
+  border-top: 3px solid var(--zone-fx);
+}
+
+.fx-chain-panel.is-solo {
+  border-top-color: var(--accent);
+  border-color: var(--accent);
+}
+
+.fx-strip-head {
+  background: var(--zone-fx-bg);
+}
+
+.fx-strip-routing .fx-input-chip.is-on {
+  background: var(--zone-fx);
+  border-color: var(--zone-fx);
+  color: var(--on-ink);
+}
+
+.fx-power.is-on {
+  background: var(--zone-fx);
+  border-color: var(--zone-fx);
+  color: var(--on-ink);
+}
+
+/* 04 · Library Rail (Warm Ochre / Archive) */
+.daw-library-head {
+  background: var(--zone-lib-bg);
+  border-top: 3px solid var(--zone-lib);
+}
+
+.daw-library-rail .section-index {
+  background: var(--zone-lib);
+  color: var(--on-ink);
+}
+
+.daw-library-rail .section-header--minor {
+  border-bottom-color: var(--zone-lib);
+}
+
+.daw-library-rail .section-header--minor .section-count {
+  background: var(--zone-lib);
+  color: var(--on-ink);
+}
+
+.daw-library-rail .snippet-fav-filter.is-active,
+.daw-library-rail .snippet-tags-btn.is-active,
+.daw-library-rail .snippet-select-btn.is-active {
+  background: var(--zone-lib);
+  border-color: var(--zone-lib);
+  color: var(--on-ink);
+}
+
+.daw-library-rail .snippet-empty--first-run {
+  border-color: rgba(180, 83, 9, 0.35);
+  background: var(--zone-lib-bg);
+}
+
+/* ============================================================
+   Splash Screen — Framed Studio Boot Plate
+   Centered 500px max-width hardware plate on warm paper, scales
+   cleanly from 576x420 up to 4K monitors without giant empty voids.
+   ============================================================ */
+
+.bp-splash {
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  background: var(--bg);
+}
+
+.bp-splash__card {
+  width: min(500px, calc(100vw - 48px));
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: var(--shadow-hard);
+  display: flex;
+  flex-direction: column;
+}
+
+.bp-splash__zone-bar {
+  display: grid;
+  grid-template-columns: 2fr 1.2fr 1.2fr 1fr;
+  height: 4px;
+  border-bottom: 1px solid var(--line);
+}
+
+.bp-splash__zone.is-cobalt { background: var(--accent); }
+.bp-splash__zone.is-crimson { background: var(--zone-rec); }
+.bp-splash__zone.is-teal { background: var(--zone-fx); }
+.bp-splash__zone.is-ochre { background: var(--zone-lib); }
+
+.bp-splash__masthead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 20px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--bg);
+}
+
+.bp-splash__brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bp-splash__emblem {
+  width: 28px;
+  height: 28px;
+  padding: 3px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+}
+
+.bp-splash__wordmark {
+  font-family: var(--font-display);
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  font-size: 0.96rem;
+  color: var(--ink);
+}
+
+.bp-splash__spec {
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+
+.bp-splash__stage {
+  padding: 26px 20px 24px;
+  max-width: none;
+  margin: 0;
+}
+
+.bp-splash__headline {
+  font-size: clamp(1.25rem, 2.8vw, 1.65rem);
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  line-height: 1.1;
+  text-transform: uppercase;
+}
+
+.bp-splash__status {
+  margin: 10px 0 0;
+  font-size: 0.66rem;
+  letter-spacing: 0.08em;
+}
+
+.bp-splash__chips {
+  margin-top: 14px;
+  gap: 6px;
+}
+
+.bp-splash__chip {
+  padding: 3px 8px;
+  border: 1px solid var(--zone-fx);
+  background: var(--zone-fx-bg);
+  color: var(--zone-fx-ink);
+  font-size: 0.6rem;
+}
+
+.bp-splash__footer {
+  max-width: none;
+  margin: 0;
+  padding: 14px 20px 16px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--bg);
+}
+
+.bp-splash__rule {
+  height: 8px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+}
+
+.bp-splash__ink {
+  background: var(--accent);
+}
+
+.bp-splash.is-done .bp-splash__ink {
+  background: var(--zone-fx);
+}
+
+.bp-splash__meta {
+  margin-top: 8px;
+  font-size: 0.58rem;
+}
+
+/* ============================================================
+   Eliminate phantom right-edge scrollbar gutter at Fit zoom
+   ============================================================ */
+
+.ui-scroll {
+  scrollbar-gutter: auto;
+}
+
+.ui-scroll.is-fit {
+  overflow: hidden;
+}
+
+/* Top bar right cluster (PracticeTools + Theme Toggle) */
+.daw-topbar-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.daw-topbar .theme-toggle-btn {
+  width: 28px;
+  padding: 0;
+  justify-content: center;
+}
+
+/* ============================================================
+   Studio Charcoal Dark Mode ([data-theme="dark"])
+   Warm matte charcoal hardware — zero blue-slate/purple AI slop,
+   high-contrast paper-white ink, machined borders, calibrated
+   functional zone accents (Cobalt / Crimson / Teal / Ochre).
+   ============================================================ */
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* surfaces — matte charcoal hardware stack */
+  --bg: #151514;
+  --panel: #1e1e1c;
+  --panel-2: #272624;
+  --inset: #111110;
+
+  /* rules — machined anodized hairlines */
+  --line: #45443f;
+  --line-mid: #353430;
+  --line-soft: #2b2a27;
+  --line-strong: #626059;
+
+  /* ink tiers */
+  --ink: #f0ede6;
+  --ink-2: #b8b4ab;
+  --ink-3: #8a867d;
+  --on-ink: #f6f4ec;
+
+  /* accent — luminous cobalt for dark surfaces */
+  --accent: #3d6eff;
+  --accent-strong: #2b58e6;
+  --accent-ink: #7ca0ff;
+  --accent-dim: rgba(61, 110, 255, 0.16);
+  --accent-border: rgba(61, 110, 255, 0.55);
+
+  /* semantics */
+  --rec: #ff3b30;
+  --rec-dark: #ff6259;
+  --ok: #22c55e;
+  --warn: #eab308;
+  --warn-ink: #facc15;
+
+  /* zone accents calibrated for dark surfaces */
+  --zone-rec: #e53935;
+  --zone-rec-bg: rgba(229, 57, 53, 0.12);
+  --zone-fx: #14b8a6;
+  --zone-fx-ink: #5eead4;
+  --zone-fx-bg: rgba(20, 184, 166, 0.11);
+  --zone-lib: #d97706;
+  --zone-lib-ink: #fbbf24;
+  --zone-lib-bg: rgba(217, 119, 6, 0.11);
+
+  /* component tokens */
+  --scrollbar-thumb: #3c3b36;
+  --btn-hover-bg: #2d2c29;
+  --shadow-hard: 4px 4px 0 #080807;
+  --shadow-hard-sm: 2px 2px 0 #080807;
+  --shadow-hard-lg: 6px 6px 0 #080807;
+}
+
+/* Dark-mode contrast polish for active/inverted ink elements */
+:root[data-theme="dark"] .btn-primary {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: #141413;
+}
+
+:root[data-theme="dark"] .btn-primary:hover:not(:disabled) {
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #141413;
+}
+
+:root[data-theme="dark"] .recording-tab.is-active,
+:root[data-theme="dark"] .sync-toggle.is-on,
+:root[data-theme="dark"] .chords-mode-btn.is-on,
+:root[data-theme="dark"] .fx-chip-btn.is-on {
+  background: #32312d;
+  border-color: var(--line-strong);
+  color: var(--ink);
+}
+
+:root[data-theme="dark"] .fx-chip-btn--rec.is-on {
+  background: var(--zone-rec);
+  border-color: var(--zone-rec);
+  color: #fff;
+}
+
+:root[data-theme="dark"] .fx-chip-btn--solo.is-on {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+
+:root[data-theme="dark"] .fx-chip-btn--mon.is-on {
+  background: var(--warn);
+  border-color: var(--warn);
+  color: #141413;
+}
+
+:root[data-theme="dark"] .knob-face {
+  fill: var(--panel-2);
+  stroke: var(--line-strong);
+}
+
+:root[data-theme="dark"] .knob-track {
+  stroke: var(--line-soft);
+}
+
+:root[data-theme="dark"] .knob-pointer {
+  stroke: var(--ink);
+}
+
+:root[data-theme="dark"] .knob-tip {
+  fill: var(--ink);
+}
+
+:root[data-theme="dark"] .waveform-trace {
+  stroke: var(--ink);
+}
+
+:root[data-theme="dark"] .looper-timeline,
+:root[data-theme="dark"] .take-review-timeline {
+  background: var(--inset);
+}
+
+:root[data-theme="dark"] .looper-loop-switch input:checked + .looper-switch {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+
+:root[data-theme="dark"] .looper-loop-switch input:checked + .looper-switch::after {
+  background: #fff;
+}
+
+:root[data-theme="dark"] .chords-piano-whites .chords-note.is-white {
+  background: #2b2a27;
+  color: var(--ink-2);
+  border-color: var(--line);
+}
+
+:root[data-theme="dark"] .chords-piano-blacks .chords-note.is-black {
+  background: #10100f;
+  color: var(--ink-3);
+  border-color: var(--line-strong);
+}
+
+:root[data-theme="dark"] .chords-note.is-selected {
+  background: var(--accent) !important;
+  color: #fff !important;
+  border-color: var(--accent-strong) !important;
+}
+
+:root[data-theme="dark"] .daw-library-rail .snippet-empty--first-run {
+  border-color: rgba(217, 119, 6, 0.4);
+}
+
+:root[data-theme="dark"] .daw-topbar .theme-toggle-btn {
+  color: var(--warn-ink);
+  border-color: var(--line-strong);
+}
+
+:root[data-theme="dark"] ::selection {
+  background: var(--accent);
+  color: #fff;
+}
+
+/* Standalone 500x236 borderless splash popup: fill edge-to-edge cleanly */
+@media (max-width: 540px) {
+  .bp-splash {
+    padding: 0;
+  }
+
+  .bp-splash__card {
+    width: 100%;
+    height: 100%;
+    box-shadow: none;
+  }
+
+  .bp-splash__stage {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    padding: 16px 20px;
+  }
 }

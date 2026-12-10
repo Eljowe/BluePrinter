@@ -2,6 +2,7 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import UiScale from "./components/UiScale";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles.css";
 
 // WebView2 handles Ctrl+wheel / Ctrl +-  as page zoom by default, and JUCE
@@ -24,7 +25,9 @@ window.addEventListener("keydown", suppressCtrlKeyZoom, { passive: false });
 createRoot(document.getElementById("root")).render(
   <React.StrictMode>
     <UiScale>
-      <App />
+      <ErrorBoundary name="BluePrinter">
+        <App />
+      </ErrorBoundary>
     </UiScale>
   </React.StrictMode>,
 );

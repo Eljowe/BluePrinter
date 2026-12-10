@@ -86,6 +86,10 @@ monitor-only; see
 IN/REC/OUT/loop meters, clip latches and the monitor-only Guard are in
 [`audio-path.md`](docs/architecture/audio-path.md#metering-clip-latches-and-the-monitor-guard-0048).
 
+Songs (0068) are projects that own their takes: section WAVs live in
+`%APPDATA%/Retrokielto/Songs/<songId>/takes`, the document autosaves, and the Song tab
+records/auditions/exports without creating library snippets (see ADR-0010).
+
 Snippet gain/favourite/seeking/export/import, setlists and the song UI live in
 [`webui.md`](docs/architecture/webui.md); stems and load-into-looper in
 [`audio-path.md`](docs/architecture/audio-path.md).

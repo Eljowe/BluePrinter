@@ -75,15 +75,25 @@ export function SplashScreen({
       ? `Restoring ${total} plugin${total === 1 ? "" : "s"}`
       : snapshotReceived
         ? "Ready to record"
-        : "Warming up the signal path";
+        : "Starting BluePrinter";
+
+  const bottomStatus = inTail
+    ? formatSeconds(elapsedSec)
+    : restoringWithProgress
+      ? `${remaining} remaining`
+      : (snapshotReceived && !restoring)
+        ? "Ready"
+        : "Initializing";
 
   const status = error
     ? error
     : inTail
-      ? `${total} of ${total} loaded — big presets can take a minute or two`
+      ? `${total} of ${total} loaded — large presets can take a moment`
       : restoringWithProgress
         ? `${total - remaining} of ${total} plugins ready${etaSec > 0 ? ` · ≈ ${formatSeconds(etaSec)} left` : ""}`
-        : "starting up";
+        : snapshotReceived
+          ? "Audio engine connected"
+          : "Initializing audio engine";
 
   const inkStyle = restoringWithProgress
     ? { width: `${inTail ? 100 : Math.round(progress)}%` }
@@ -91,10 +101,20 @@ export function SplashScreen({
 
   return (
     <div className={`bp-splash ${phaseClass}`} role="status" aria-live="polite" aria-label="Loading BluePrinter">
-      <div className="bp-splash__paper">
+      <div className="bp-splash__card">
+        <div className="bp-splash__zone-bar" aria-hidden="true">
+          <span className="bp-splash__zone is-cobalt" />
+          <span className="bp-splash__zone is-crimson" />
+          <span className="bp-splash__zone is-teal" />
+          <span className="bp-splash__zone is-ochre" />
+        </div>
+
         <header className="bp-splash__masthead">
-          <img src={iconUrl} alt="" className="bp-splash__emblem" draggable="false" />
-          <span className="bp-splash__wordmark">BluePrinter</span>
+          <div className="bp-splash__brand">
+            <img src={iconUrl} alt="" className="bp-splash__emblem" draggable="false" />
+            <span className="bp-splash__wordmark">BluePrinter</span>
+          </div>
+          <span className="bp-splash__spec">Take · Loop · Song</span>
         </header>
 
         <div className="bp-splash__stage">
@@ -103,8 +123,6 @@ export function SplashScreen({
           <p className={error ? "bp-splash__status is-error" : "bp-splash__status"}>
             {status}
           </p>
-
-          <p className="bp-splash__tagline">Record a take, name it, note what to work on.</p>
 
           {restoringWithProgress && !inTail && chains.length > 0 && (
             <div className="bp-splash__chips">
@@ -124,9 +142,9 @@ export function SplashScreen({
           <div className="bp-splash__meta">
             <span className="bp-splash__meta-left">
               {inTail && <span className="bp-splash__spinner" aria-hidden="true" />}
-              <span>{inTail ? formatSeconds(elapsedSec) : restoringWithProgress ? `${remaining} remaining` : "ready"}</span>
+              <span>{bottomStatus}</span>
             </span>
-            <span>{inTail ? "applying saved state" : "Loading plugins..."}</span>
+            <span>{inTail ? "applying saved state" : restoringWithProgress ? "loading plugins…" : snapshotReceived ? "ready" : "connecting…"}</span>
           </div>
         </footer>
       </div>

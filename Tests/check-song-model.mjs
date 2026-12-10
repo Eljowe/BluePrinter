@@ -11,14 +11,21 @@ import {
   SECTION_BARS,
   SECTION_PRESETS,
   SONG_TEMPLATES,
+  activeTake,
   addSection,
   barSamples,
+  canAddSongSection,
+  canSetSectionBars,
   chartText,
+  chordAtBar,
   chordTemplates,
   createSong,
+  duplicateSection,
   formatSongDuration,
+  insertSectionFromPreset,
   moveSection,
   newSongId,
+  nextChordAfter,
   normaliseChords,
   normaliseSong,
   rehearsalAt,
@@ -31,8 +38,14 @@ import {
   setSectionBars,
   snippetBarsAtSongTempo,
   snippetIdsInOrder,
+  SONG_LIMITS,
+  songLinkOptions,
   songDurationSeconds,
+  songPlaybackAt,
+  songTakeCoverage,
   suggestChords,
+  takeDurationSeconds,
+  takeLabel,
   totalBars,
   updateSection,
 } from "../WebUI/src/songModel.js";
@@ -352,6 +365,159 @@ eq(rehearsalStartSample(rehearsalSong, -3, BAR), 0, "negative section index clam
 eq(rehearsalStartSample(rehearsalSong, 1, 0), 0, "no bar length yields 0");
 eq(rehearsalStartSample(null, 0, BAR), 0, "no song yields 0");
 
+// --- Playback position + next chord (0068 pass) ---------------------------
+
+// The playback helper has no lead-in: bar 0 at position 0.
+eq(songPlaybackAt(rehearsalSong, 0, { barSamples: BAR }).phase, "playing",
+  "playback has no count-in");
+eq(songPlaybackAt(rehearsalSong, 0, { barSamples: BAR }).barInSong, 0,
+  "playback starts at the first bar");
+eq(songPlaybackAt(rehearsalSong, 0, { barSamples: BAR }).chord?.symbol, "C",
+  "playback first chord");
+eq(songPlaybackAt(rehearsalSong, 2500, { barSamples: BAR }).sectionIndex, 1,
+  "playback crosses into the Verse");
+eq(songPlaybackAt(rehearsalSong, 2500, { barSamples: BAR }).barInSection, 0,
+  "playback maps the bar inside the Verse");
+eq(songPlaybackAt(rehearsalSong, 2500, { barSamples: BAR }).barFraction, 0.5,
+  "playback reports the bar fraction");
+check(songPlaybackAt(rehearsalSong, 3000, { barSamples: BAR }).progress > 0.49,
+  "playback progress advances");
+eq(songPlaybackAt(rehearsalSong, 7000, { barSamples: BAR }).phase, "done",
+  "playback reports done past the last bar");
+eq(songPlaybackAt(null, 0, { barSamples: BAR }).phase, "idle",
+  "playback of no song is idle");
+eq(songPlaybackAt(rehearsalSong, 0, { barSamples: 0 }).phase, "idle",
+  "playback with no bar length is idle");
+
+// Next chord looks past the current section and skips empty ones.
+eq(nextChordAfter(rehearsalSong, 0, 0)?.symbol, "Am",
+  "next chord crosses into the following section");
+eq(nextChordAfter(rehearsalSong, 0, 0)?.sectionIndex, 1,
+  "next chord names its section");
+eq(nextChordAfter(rehearsalSong, 1, 1)?.symbol, "F", "next chord inside the section");
+eq(nextChordAfter(rehearsalSong, 1, 3), null, "no next chord at the end");
+const gapSong = normaliseSong({ name: "Gap", sections: [
+  { id: "a", name: "A", bars: 2, chords: [{ bar: 0, symbol: "C" }] },
+  { id: "b", name: "B", bars: 2 },
+  { id: "c", name: "C", bars: 2, chords: [{ bar: 1, symbol: "G" }] },
+] });
+eq(nextChordAfter(gapSong, 0, 0)?.symbol, "G", "next chord skips a section without chords");
+eq(nextChordAfter(gapSong, 0, 0)?.barInSection, 1, "next chord keeps its bar");
+eq(nextChordAfter(gapSong, 2, 1), null, "next chord at the absolute end");
+
+// The section loop wraps the position inside the looped section.
+const looped = songPlaybackAt(rehearsalSong, 6500, { barSamples: BAR, loopSection: true });
+eq(looped.phase, "playing", "looped playback stays playing");
+eq(looped.sectionIndex, 1, "looped playback stays in the section");
+eq(looped.barInSection, 0, "looped playback wraps to the section start");
+eq(looped.barInSong, 2, "looped playback keeps the absolute bar");
+
+// Held chords are reported, and a bar without a chord has none.
+eq(chordAtBar(rehearsalSong.sections[1], 1)?.symbol, "Am", "held chord");
+eq(chordAtBar(rehearsalSong.sections[1], 3)?.symbol, "F", "last held chord");
+eq(chordAtBar(rehearsalSong.sections[0], 1)?.symbol, "C", "held chord to the section end");
+
+// Take labels come from the tN id.
+eq(takeLabel({ id: "t1" }), "Take 1", "take label from t1");
+eq(takeLabel({ id: "t12" }), "Take 12", "take label from t12");
+eq(takeLabel({ id: "legacy" }), "Take legacy", "take label falls back to the id");
+eq(takeLabel(null), "Take", "take label without a take");
+
+// Add-section presets insert after the anchor and never touch the anchor.
+const insertedPreset = insertSectionFromPreset(pop, "chorus", "s2");
+eq(insertedPreset.sections.length, 7, "preset adds one section");
+eq(insertedPreset.sections.map((section) => section.name),
+  ["Intro", "Verse", "Chorus", "Chorus", "Verse", "Chorus", "Outro"],
+  "preset is inserted after the selected section");
+eq(insertedPreset.sections[2].bars, 8, "preset bars");
+eq(insertedPreset.sections[1].chords.length, 4, "inserting a preset leaves the anchor chords");
+const blankInsert = insertSectionFromPreset(pop, "blank", "s1");
+eq(blankInsert.sections[1].name, "Section 7", "blank preset default name");
+eq(blankInsert.sections[1].bars, 8, "blank preset bars");
+eq(insertSectionFromPreset(pop, "intro", null).sections[6].name, "Intro",
+  "a preset without an anchor appends");
+eq(insertSectionFromPreset(null, "intro", "s1"), null, "no song is a no-op");
+
+// --- Song limits: refuse instead of truncating the tail (0068 pass) -------
+
+eq(SONG_LIMITS, { maxSections: 64, maxTotalBars: 512 }, "song limits");
+
+// 64 one-bar sections: the section cap, not the bar cap.
+const sectionCap = normaliseSong({
+  name: "Section cap",
+  sections: Array.from({ length: 64 }, (_, index) => ({
+    id: `c${index}`, name: `S${index}`, bars: 1,
+  })),
+});
+eq(sectionCap.sections.length, 64, "section cap fixture");
+check(!canAddSongSection(sectionCap, 1), "section cap predicate refuses");
+check(addSection(sectionCap, { name: "Extra", bars: 1 }) === sectionCap,
+  "addSection at the section cap is a no-op");
+check(duplicateSection(sectionCap, "c0") === sectionCap,
+  "duplicateSection at the section cap is a no-op");
+check(insertSectionFromPreset(sectionCap, "intro", "c0") === sectionCap,
+  "insertSectionFromPreset at the section cap is a no-op");
+
+// One slot left: adding keeps every existing section.
+const sectionFill = normaliseSong({
+  name: "Section fill",
+  sections: Array.from({ length: 63 }, (_, index) => ({
+    id: `f${index}`, name: `F${index}`, bars: 1,
+  })),
+});
+check(canAddSongSection(sectionFill, 1), "one section slot is allowed");
+const sectionFull = addSection(sectionFill, { name: "Last", bars: 1 });
+eq(sectionFull.sections.length, 64, "filling the last section slot");
+eq(sectionFull.sections.slice(0, 63).map((section) => section.id),
+  sectionFill.sections.map((section) => section.id),
+  "filling the section cap keeps every existing section");
+
+// 512 total bars in 33 sections: the bar cap, with room under the section cap.
+const barCap = normaliseSong({
+  name: "Bar cap",
+  sections: [
+    ...Array.from({ length: 31 }, (_, index) => ({
+      id: `b${index}`, name: `B${index}`, bars: 16,
+    })),
+    { id: "twelve", name: "Twelve", bars: 12 },
+    { id: "four", name: "Four", bars: 4 },
+  ],
+});
+eq(totalBars(barCap), 512, "bar cap fixture");
+check(!canAddSongSection(barCap, 1), "bar cap predicate refuses a new section");
+check(!canSetSectionBars(barCap, "four", 8), "bar cap predicate refuses a longer section");
+check(addSection(barCap, { name: "Extra", bars: 1 }) === barCap,
+  "addSection at the bar cap is a no-op");
+check(duplicateSection(barCap, "four") === barCap,
+  "duplicateSection at the bar cap is a no-op");
+check(insertSectionFromPreset(barCap, "intro", "b0") === barCap,
+  "insertSectionFromPreset at the bar cap is a no-op");
+eq(barCap.sections[barCap.sections.length - 1].id, "four",
+  "a refused preset insert does not move the last section");
+check(setSectionBars(barCap, "four", 8) === barCap,
+  "setSectionBars past the bar cap is a no-op");
+eq(setSectionBars(barCap, "four", 2).sections.find((section) => section.id === "four").bars, 2,
+  "shrinking a section stays allowed");
+check(canSetSectionBars(barCap, "four", 2), "shrink predicate allows");
+
+// 508 bars: adding a 4-bar section lands exactly on 512 without dropping one.
+const barFill = normaliseSong({
+  name: "Bar fill",
+  sections: [
+    ...Array.from({ length: 31 }, (_, index) => ({
+      id: `p${index}`, name: `P${index}`, bars: 16,
+    })),
+    { id: "twelve", name: "Twelve", bars: 12 },
+  ],
+});
+check(canAddSongSection(barFill, 4), "the last 4 bars are allowed");
+const barFull = addSection(barFill, { name: "Last", bars: 4 });
+eq(totalBars(barFull), 512, "filling the last four bars");
+eq(barFull.sections.length, 33, "the last four bars add one section");
+eq(barFull.sections.slice(0, 32).map((section) => section.id),
+  barFill.sections.map((section) => section.id),
+  "filling the bar cap keeps every existing section");
+
 // --- normaliseSong --------------------------------------------------------
 
 eq(normaliseSong(null), null, "normaliseSong rejects null");
@@ -419,7 +585,77 @@ check(id.length > 0 && id.length <= 32, "new song id length");
 check(/^[A-Za-z0-9_-]+$/.test(id), "new song id charset");
 check(newSongId() !== newSongId(), "new song ids differ");
 
-if (failures === 0) {
+// --- Link picker (0068 P0) ------------------------------------------------
+
+const linkSnippets = [
+  { id: 3, name: "Old loop", key: "Am7", comments: "", createdAt: "2026-01-01T10:00:00Z" },
+  { id: 9, name: "New take", key: "C", comments: "chorus idea", createdAt: "2026-11-26T14:00:00Z" },
+  { id: 4, name: "Same moment A", key: "G", comments: "", createdAt: "2026-06-01T10:00:00Z" },
+  { id: 7, name: "Same moment B", key: "D", comments: "", createdAt: "2026-06-01T10:00:00Z" },
+  { id: 2, name: "No date", key: "E", comments: "", createdAt: "" },
+];
+eq(songLinkOptions(linkSnippets).map((snippet) => snippet.id), [9, 7, 4, 3, 2],
+  "link picker newest first, id tie-break");
+eq(songLinkOptions(linkSnippets, "CHORUS").map((snippet) => snippet.id), [9],
+  "link picker query matches comments case-insensitively");
+eq(songLinkOptions(linkSnippets, "am7").map((snippet) => snippet.id), [3],
+  "link picker query matches key");
+eq(songLinkOptions(linkSnippets, "new").map((snippet) => snippet.id), [9],
+  "link picker query matches name");
+eq(songLinkOptions(linkSnippets, "zzz"), [], "link picker no match");
+eq(songLinkOptions(null), [], "link picker tolerates a missing list");
+
+const manySnippets = Array.from({ length: 45 }, (_, index) => ({
+  id: index + 1,
+  name: `Take ${index + 1}`,
+  createdAt: new Date(Date.UTC(2026, 0, 1, 0, index)).toISOString(),
+}));
+eq(songLinkOptions(manySnippets).length, 45, "link picker has no 40-item cap");
+eq(songLinkOptions(manySnippets)[0].id, 45, "link picker newest of 45 is first");
+
+// --- Song takes v2 (0068) -------------------------------------------------
+
+const withTakes = normaliseSong({
+  id: "takesong",
+  name: "Take song",
+  version: 2,
+  sections: [{
+    id: "s1", name: "Verse", bars: 4,
+    takes: [
+      { id: "t1", file: "takes/s1-t1.wav", lengthSamples: 96000, sampleRate: 48000,
+        bars: 4, recordedBpm: 120, createdAt: "2026-11-26T10:00:00Z" },
+      { id: "t1", file: "takes/s1-t2.wav", lengthSamples: 48000, sampleRate: 48000,
+        bars: 2, recordedBpm: 0 },
+      { id: "bad", file: "../escape.wav", lengthSamples: 10, sampleRate: 48000 },
+    ],
+    activeTakeId: "gone",
+  }],
+});
+eq(withTakes.version, 2, "normaliseSong writes version 2");
+eq(withTakes.sections[0].takes.map((take) => take.id), ["t1", "t2"],
+  "takes sanitise duplicate ids and unsafe files");
+eq(withTakes.sections[0].activeTakeId, "t1", "takes fall back to the first active");
+eq(activeTake(withTakes.sections[0])?.file, "takes/s1-t1.wav", "activeTake returns the selected take");
+eq(takeDurationSeconds(withTakes.sections[0].takes[0]), 2, "take duration from samples/rate");
+eq(songTakeCoverage(withTakes), { sections: 1, withTakes: 1 }, "take coverage");
+
+const noTakes = normaliseSong({ name: "Empty", sections: [{ id: "s1", name: "Intro", bars: 4 }] });
+eq(noTakes.sections[0].takes, [], "absent takes normalise to empty");
+eq(noTakes.sections[0].activeTakeId, "", "empty section has no active take");
+eq(songTakeCoverage(noTakes), { sections: 1, withTakes: 0 }, "no coverage");
+
+const duplicated = duplicateSection(withTakes, "s1");
+eq(duplicated.sections.length, 2, "duplicateSection adds a section");
+eq(duplicated.sections[1].takes, [], "duplicateSection does not copy audio");
+eq(duplicated.sections[1].name, "Verse copy", "duplicateSection names the copy");
+check(duplicated.sections[1].id !== "s1", "duplicateSection gives a new id");
+
+const legacyV1 = normaliseSong({ version: 1, name: "Old", sections: [
+  { id: "s1", name: "Intro", bars: 4, snippetId: 7, recordedBpm: 118, recordedBars: 4 },
+] });
+eq(legacyV1.sections[0].takes, [], "v1 section has no takes");
+eq(legacyV1.sections[0].snippetId, 7, "v1 legacy link survives");
+eq(legacyV1.version, 2, "v1 payload normalises to version 2");if (failures === 0) {
   console.log("ok   SongModel: all song-builder checks passed");
   process.exit(0);
 }

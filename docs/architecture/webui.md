@@ -9,16 +9,17 @@ behaviour.
 
 - The recording sections sit behind a frontend-only **Take/Loop/Song tab bar** (`recordingMode` in
   `App.jsx`, persisted to `localStorage`): the Take tab shows the transport + take review, the Loop
-  tab the looper, the Song tab the song planner (0065); the Take tab shows a red badge dot while a
-  take is pending and the Song tab one while a section capture waits to attach.
+  tab the looper, the Song tab the song project (0065/0068); the Take tab shows a red badge dot
+  while a take is pending and the Song tab one while a song section capture is active.
 
 ## Global keyboard shortcuts (0020)
 
 - Global **keyboard shortcuts** (0020, `App.jsx` `keydown` listener): **Space** starts/stops capture
-  for the active tab (take record, loop record, or the selected Song section — the Song tab owns
-  that key itself and the App handler ignores it there), **Enter** saves the selected take,
+  for the active tab (take record or loop record — the Song tab owns that key itself and the App
+  handler ignores it there), **Enter** saves the selected take,
   **Delete**/**Backspace** deletes the selected take (no confirmation, 0037), **T** taps the tempo
-  (0049; ignored while a capture is active), **Esc** stops playback (and the song rehearsal),
+  (0049; ignored while a capture is active), **Esc** stops snippet playback (the Song tab owns its
+  own capture/playback/rehearsal Escape so practice is not stopped twice),
   **Ctrl/Cmd + +/−** steps the interface zoom and **Ctrl/Cmd + 0** returns to Fit (0060, handled by
   `UiScale.jsx`), and **F11** toggles the standalone window maximise; the handler is ignored while a
   text field is focused and defers to focused controls (so Space/Enter still activate a focused
@@ -279,44 +280,132 @@ behaviour.
 
 ## Song builder (0065)
 
-- **Song builder** (0065): a third **Song** tab beside Take and Loop — a *planner*, not a timeline
-  (ADR-0008). A song is a document (`Source/SongStore.h/.cpp`):
-  `{version,id,name,keyRoot,keyScale,bpm,numerator,denominator,sections:[{id,name,bars,chords:[{bar,symbol,name}],idea,lyrics,snippetId,recordedBpm,recordedBars}]}`.
+- **Song builder** (0065): a third **Song** tab beside Take and Loop. A song is a document
+  (`Source/SongStore.h/.cpp`):
+  `{version,id,name,keyRoot,keyScale,bpm,numerator,denominator,sections:[{id,name,bars,chords:[{bar,symbol,name}],idea,lyrics,snippetId,recordedBpm,recordedBars,takes,activeTakeId}]}`.
   Limits: 64 songs, 64 sections/song, 512 total bars/song, section bars normalised to
   {1,2,4,8,12,16}, at most 32 chord events/section (unique bars, sorted, inside `[0,bars)`), name
   1..80, section name 1..40, idea 0..200, lyrics 0..2000 (internal line breaks kept), symbol 1..12,
   chord name 0..40, bpm 20..300, numerator 1..16, denominator {1,2,4,8,16}, keyRoot 0..11, keyScale
   major/minor, snippetId 0/positive, recordedBpm 0 or 20..300, recordedBars 0..16, ids
-  `[A-Za-z0-9_-]{1,32}` with deterministic `s1`/numeric fallbacks. Persisted as a JSON array under the `songs` properties key with the same
+  `[A-Za-z0-9_-]{1,32}` with deterministic `s1`/numeric fallbacks. Structural edits at the
+  section/bar cap are refused by the model (`canAddSongSection`/`canSetSectionBars`) instead of
+  letting `normaliseSong` truncate tail sections; the tab disables Add options, Duplicate and the
+  over-cap bar choices with the reason in the title. Persisted as a JSON array under the `songs`
+  properties key with the same
   500 ms debounce as setlists (`armSongPersist`/`flushSongPersist`); absent = empty.
   `restoreUserState` loads it after setlists and prunes links to missing snippets; every
   `pruneSetlistsAgainstLibrary()` call site also calls `pruneSongsAgainstLibrary()` and coalesces
   `libraryChanged`. Events: `frontendSaveSong { song }` and `frontendDeleteSong { id }` (no new
   backend event — `songs` rides `backendSnippets` and the initial data blob).
-  `frontendCreateSetlist` now takes optional `ids` so the Song footer can create an ordered setlist
-  of the linked recordings. `WebUI/src/songModel.js` is the pure model (templates
-  `pop`/`blues`/`blank`, bar/duration math, editing helpers, `suggestChords` via
-  `buildChordCatalog`, `chartText`), covered by the `SongModel` CTest; `Song.jsx` is the tab.
+  `WebUI/src/songModel.js` is the pure model (templates `pop`/`blues`/`blank`, bar/duration math,
+  editing helpers, chords via `buildChordCatalog`, `chartText`, playback/capture position and
+  next-chord helpers, section-preset insertion), covered by the `SongModel` CTest; `Song.jsx` is
+  the tab.
+- **Document saves are optimistic**: `Song.jsx` emits `frontendSaveSong` and also calls App's
+  `onSongChange`, which replaces that song in `songs` immediately. Every document edit then builds
+  on the last emitted document (`workingSong()`), so a blur commit followed by a click cannot
+  rebuild the pre-blur song and revert the text. Takes and `activeTakeId` stay backend-owned:
+  App's merge keeps the copies already in state for a matching section, and
+  `SongStore::mergeFrontendDocument` ignores incoming takes, so an optimistic document can never
+  resurrect a deleted take past the next echo. Section deletion remains the separate
+  `frontendDeleteSongSection` event.
+- **Drafts flush by identity**: section name/idea/lyrics drafts and the debounced song name are
+  committed against the section/song id they were typed in when the selection or song changes and
+  on unmount, so switching to Take/Loop never loses text still in a focused field and never writes
+  it to the wrong section. A draft whose section or song is gone is dropped.
 - **Section lyrics** (0067): an optional multi-line `lyrics` string per section (0..2000 chars,
   ends trimmed, internal `\n` kept). The editor has a `<textarea rows={4}>` under **Melody / idea**
   whose draft commits on blur and on **Ctrl/Cmd + Enter** (plain Enter inserts a newline); a row
-  with lyrics shows `· LYRICS` before its `LINKED`/`MISSING` marker; rehearsal shows the running
-  section's lyrics under the big chord readout only while `phase === "playing"` (not the count-in or
-  done); **Copy chart** prints `Lyrics:` and the lines verbatim under the idea. Additive inside the
-  existing `songs` document — no version bump, no new event, no new properties key, absent = empty.
-- Recording a section applies the song tempo/meter, sets `frontendSetLooperLengthBars { bars: section.bars }`,
-  switches to the Loop/Take tab and starts the capture, remembering the section; **Save & attach**
-  saves the loop/take and, on the next snippets payload, diffs the ids, links the new snippet, sets
-  `recordedBpm`/`recordedBars` (from `durationSeconds` at the song's bar length) and renames an
-  autogenerated `Snippet …`/`Loop …` name to `<song> - <section>` (comments preserved). **Link**
-  picks an existing snippet (`recordedBpm` 0, bars estimated). Playback reuses
-  `frontendStartPlayback`/`frontendStopPlayback` and `frontendSetSnippetMelodyPlayback`. The active
-  song persists in `localStorage` (`bp:activeSongId`), the tab in `bp:recordingMode`
+  with lyrics says `· lyrics` before its library-link marker; the live **now** readout shows the
+  running section's lyrics during playback, capture and rehearsal; **Copy chart** prints `Lyrics:`
+  and the lines verbatim under the idea. Additive inside the existing `songs` document — no version
+  bump, no new properties key, absent = empty.
+- **Editing the plan**: header select/new/name/key/scale; the summary shows key, tempo, meter,
+  bars, duration and take coverage, with a hint that tempo/meter are changed in the sync strip.
+  **Save** flushes the document immediately (`frontendSaveSongNow`); normal editing autosaves.
+  The header actions are Duplicate, Move earlier/later and a two-step **Remove section**; the
+  section list rows only select. **Add section** opens a preset menu (Intro, Verse, Pre-Chorus,
+  Chorus, Bridge, Solo, Outro, Blank), inserts after the selected section and selects it.
+  Chords are one cell per bar with held cells showing the held symbol dimmed; **Fill progression**
+  replaces the section's chords from a template. The chord picker advances one bar after each pick
+  (closing after the last), marks its bar and assigned chord, and keeps Close/Escape.
+- The active song persists in `localStorage` (`bp:activeSongId`), the tab in `bp:recordingMode`
   (`take`/`loop`/`song`). While the Song tab is active, header BPM/meter changes write back to the
-  song (400 ms debounce); selecting a song applies its BPM/meter once. **Space** is owned by `Song`
-  (records the selected section as a fixed-length loop; the App handler ignores it in song mode);
-  Enter/Delete stay take-only. The looper's Length select now offers 12 and 16 bars too (the backend
-  already accepted 0..16).
+  song (400 ms debounce); selecting a song applies its BPM/meter once. Enter/Delete stay take-only.
+
+## Song project (0068)
+
+- **The song owns its takes** (ADR-0010). A song folder lives under
+  `%APPDATA%/Retrokielto/Songs/<songId>/` with `takes/<sectionId>-<takeId>.wav`
+  (24-bit); the document stays in the `songs`
+  properties key. The folder is independent of the library folder.
+- **Song document v2**: `version: 2` plus, per section, `takes[]`
+  (`id`, relative `file`, `lengthSamples`, `sampleRate`, `bars`, `recordedBpm`,
+  `sourceSnippetId`, `createdAt`) and `activeTakeId`. v1 sections with
+  `snippetId` still load as read-only "Library take"; **Copy into song** imports
+  the snippet's audio and clears the legacy link. Limits: 8 takes/section; a ninth recording
+  replaces the oldest (the UI warns first); take ids `[A-Za-z0-9_-]{1,32}` and display as
+  "Take N" from `tN`; files must resolve under the song folder.
+- **Recording** is in the tab: **Record** (or `R`) arms a fixed-length capture
+  for the selected section, applies the song tempo/meter, runs the normal
+  count-in/click, auto-stops at the section bars and appends a take, which
+  becomes active. **Stop and keep** commits a short take; **Cancel** discards.
+  No tab switch, no Save & attach, no library snippet. The backend uses
+  `SongCapture`; the looper's loop is never touched. The count-in only exists when
+  `metronomeEnabled && countInBeats > 0`, so with the click off recording starts immediately
+  (the tab says so next to Record).
+- **Takes** are a radio-like list (newest first): set active (**In song**), delete
+  (two-step **Delete** → **Confirm delete**, reset on blur/selection change), and show duration,
+  recorded BPM, bars and the created date/time. A tempo mismatch says the take "won't follow the
+  song tempo". The active take is what playback and export use; the tab says the selected take
+  plays in the song.
+- **One transport bar**: **Play song** (from the top), **Play from \<section\>** (selected, no
+  loop; hidden when the first section is selected because it is identical to Play song) and
+  **Practice with click** (the click-only 0066 rehearsal from the selected section);
+  while playback or rehearsal runs the same bar shows one prominent **Stop**. A section's
+  **Loop section** button (label **Stop loop** only while a section loop is actually running) uses
+  `loopSection: true`; it is disabled when the section has no take unless that loop is already
+  running, and clicking it during full-song playback starts the selected section's loop instead of
+  stopping. During a capture the transport box is not rendered at all (the sticky banner owns the
+  tab). If no section has a take, Play stays enabled and the hint says playback will only sound the
+  click (or be silent when the click is off).
+- **One live "now" readout** serves playback, rehearsal and capture: section name, bar x / y,
+  current chord, next chord (looking into following sections) and that section's lyrics. The
+  current chord is set large enough to read from playing distance (~2.5x body size); next chord and
+  lyrics are a step larger than body text. Playback derives it from `transport.songPosition` through
+  the pure `songPlaybackAt` (the rehearsal bar math with no lead-in; a section loop wraps inside the
+  section), never from the start-only `songSectionIndex`. Capture uses `songCapture.bar` relative to
+  the captured section and the count-in beat plus the first chord. The same mode highlights the
+  current arrangement block, section row and chord cell during playback and capture as well as
+  rehearsal, and drives a thin progress line under the arrangement strip. The sticky capture banner
+  is the single capture surface (count-in beat / recording bar, progress, **Stop and keep**,
+  **Cancel**, **Show section**); only its status line is `role="status"`, and the readout sits
+  outside that live region (visually attached) so lyrics/chords are not re-announced.
+- **Stale playback**: the backend mix snapshots the song at Play time, so switching/creating a song
+  stops playback and practice, and any edit that changes section order/count/bars or tempo/meter
+  stops them before saving. Name, lyrics, idea and chord edits leave playback running.
+- **Playback**: Play song / Play from section / Loop section renders the active takes
+  into one pre-rendered monitor mix with the click on top; it is never part of
+  the recording mix. A song over 256 MB of playback audio is refused with a message.
+- **Export mix** writes the same mix as a 24-bit WAV (no click); **Open song
+  folder** shows the project. **Import** copies a library snippet (sorted
+  newest-first, searchable by name/key/notes, no cap) into the project.
+- **Persistence**: all document edits emit `frontendSaveSong` (document only), and a take commit
+  flushes at once. Explicit events handle audio: `frontendStartSongCapture`,
+  `frontendStopSongCapture`, `frontendCancelSongCapture`, `frontendSetSongTakeActive`,
+  `frontendDeleteSongTake`, `frontendImportSongTake`, `frontendDeleteSongSection`,
+  `frontendPlaySong`, `frontendStopSong`, `frontendExportSong`, `frontendOpenSongFolder`. The
+  songs payload carries the takes; the transport snapshot carries `songPlaying`, `songPosition`,
+  `songSectionIndex`, `songLoopSection`, `songCapture`.
+- **Keyboard**: the Song tab owns Space and `R`; the App handler ignores Space in song mode and
+  leaves Escape's practice stop to the tab. **Space** stops whatever the tab is running (capture —
+  cancel during count-in, stop and keep otherwise — playback, or rehearsal), else plays from the
+  selected section. **R** records the selected section, or stops a capture in this song. **Esc**
+  closes an open picker first, then stops capture/playback/rehearsal. Editable targets and focused
+  controls keep their native keys. A one-line shortcut hint sits in the transport, and the
+  PracticeTools **Keyboard** popover lists the bindings. Rehearsal (0066) stays the click-only
+  read-through.
 
 ## Song rehearsal (0066)
 
@@ -325,13 +414,13 @@ behaviour.
   atomic, and while it is set the free-run block advances `metronomePosition` and sounds the click
   (subject to `metronomeEnabled`, never `clickDuringCapture`) while the MIDI pulse output stays
   gated on `clockRunning` alone — a rehearsal never sends MIDI. Enabling is refused during a
-  take/loop capture and stops snippet playback, take review, loop playback and the melody audition;
+  take/loop/song capture and stops snippet playback, take review, loop playback and the melody audition;
   `startRecording`, `setLooperRecording(true)`, `startPlayback`, `setTakePlayback(true)`,
   `setLooperPlaying(true)`, `setSnippetMelodyPlayback(..., true)`, `setMelodyPlayback(..., true)`,
   `releaseResources` and the editor destructor clear it. The transport snapshot ships
   `practiceRunning` + `practicePosition` (the metronome position in samples). The Song tab's
-  rehearsal bar starts at the section's **first bar** (`rehearsalStartSample(song, index, barSamples)`
-  = `sectionStartBar * barSamples`, *Rehearse from here* / *Rehearse song*), and that first bar is
+  **Practice with click** action starts at the section's **first bar** (`rehearsalStartSample(song, index, barSamples)`
+  = `sectionStartBar * barSamples`, **Practice with click**), and that first bar is
   the **one full bar** lead-in when `countInBeats > 0`, so the song itself starts on the next
   downbeat with the meter accents aligned. The pure `rehearsalAt(song, practicePosition, { startSample, leadInSamples, barSamples })`
   maps the position **relative to the run's start sample** (never from bar 0): `relative < leadInSamples`

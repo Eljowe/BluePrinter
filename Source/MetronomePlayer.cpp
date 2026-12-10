@@ -9,7 +9,7 @@ MetronomePlayer::MetronomePlayer()
     // A clump of clicks can overlap at high BPM (more with subdivisions);
     // reserve a typical ceiling so the audio thread doesn't allocate on the
     // common path.
-    activeClicks.reserve (32);
+    activeClicks.reserve (maxActiveClicks);
 }
 
 void MetronomePlayer::setContext (double newSampleRate, double newBpm, int newBeatsPerBar, int newBeatUnit,
@@ -182,6 +182,10 @@ void MetronomePlayer::render (juce::AudioBuffer<float>& buffer,
         ac.nextSample = clickSample;
         ac.readPos    = 0;
         renderTail (buffer, ac, startPos, endPos, numChannels);
-        activeClicks.push_back (ac);
+
+        if (activeClicks.size() >= maxActiveClicks)
+            activeClicks.front() = ac;   // bounded: never reallocate on the audio thread
+        else
+            activeClicks.push_back (ac);
     }
 }

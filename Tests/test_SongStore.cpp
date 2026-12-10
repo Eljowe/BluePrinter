@@ -99,7 +99,7 @@ BP_TEST (SongStore_jsonRoundTrips)
         const auto* obj = arr->getReference (0).getDynamicObject();
         BP_CHECK (obj != nullptr);
         if (obj != nullptr)
-            BP_CHECK_EQ (static_cast<int> (obj->getProperty ("version")), 1);
+            BP_CHECK_EQ (static_cast<int> (obj->getProperty ("version")), 2);
     }
 
     SongStore loaded;
@@ -403,4 +403,118 @@ BP_TEST (SongStore_jsonTolerantOfGarbageAndVersions)
     wrapped.fromJson ("{\"songs\":[{\"name\":\"Wrapped\"}]}");
     BP_CHECK_EQ (wrapped.size(), 1);
     BP_CHECK (wrapped.all()[0].id.isNotEmpty());
+}
+
+BP_TEST (SongStore_takesRoundTripAndSanitise)
+{
+    SongStore store;
+    Song song = makeSong ("takes", "Takes");
+    auto& section = song.sections[0];
+
+    SongTake a;
+    a.id = "t1";
+    a.file = "takes/s1-t1.wav";
+    a.lengthSamples = 96000;
+    a.sampleRate = 48000.0;
+    a.bars = 4;
+    a.recordedBpm = 120.0f;
+    a.sourceSnippetId = 12;
+    a.createdAt = juce::Time::fromISO8601 ("2026-11-26T10:00:00Z");
+    section.takes.push_back (a);
+
+    SongTake b = a;
+    b.id = "t2";
+    b.file = "takes/s1-t2.wav";
+    section.takes.push_back (b);
+    section.activeTakeId = "t2";
+
+    // Invalid entries are dropped: traversal, absolute path, zero length.
+    SongTake bad = a;
+    bad.id = "bad1";
+    bad.file = "takes/../../x.wav";
+    section.takes.push_back (bad);
+    bad = a;
+    bad.id = "bad2";
+    bad.file = "C:/x.wav";
+    section.takes.push_back (bad);
+    bad = a;
+    bad.id = "bad3";
+    bad.lengthSamples = 0;
+    section.takes.push_back (bad);
+
+    // A duplicate id gets a deterministic fallback.
+    bad = a;
+    bad.id = "t1";
+    bad.file = "takes/s1-t3.wav";
+    section.takes.push_back (bad);
+
+    BP_CHECK (store.upsert (song));
+    const auto* saved = store.find ("takes");
+    BP_CHECK (saved != nullptr);
+    if (saved == nullptr)
+        return;
+
+    const auto& takes = saved->sections[0].takes;
+    BP_CHECK_EQ (takes.size(), static_cast<size_t> (3));
+    if (takes.size() == 3)
+    {
+        BP_CHECK_EQ (takes[0].id, juce::String ("t1"));
+        BP_CHECK_EQ (takes[0].file, juce::String ("takes/s1-t1.wav"));
+        BP_CHECK_EQ (takes[0].lengthSamples, static_cast<int64_t> (96000));
+        BP_CHECK_EQ (takes[0].sourceSnippetId, 12);
+        BP_CHECK_EQ (takes[1].id, juce::String ("t2"));
+        BP_CHECK_EQ (takes[2].id, juce::String ("t3"));
+        BP_CHECK_EQ (takes[2].file, juce::String ("takes/s1-t3.wav"));
+    }
+    BP_CHECK_EQ (saved->sections[0].activeTakeId, juce::String ("t2"));
+
+    // JSON round-trip.
+    SongStore loaded;
+    loaded.fromJson (store.toJson());
+    const auto* round = loaded.find ("takes");
+    BP_CHECK (round != nullptr);
+    if (round != nullptr)
+    {
+        BP_CHECK_EQ (round->sections[0].takes.size(), static_cast<size_t> (3));
+        BP_CHECK_EQ (round->sections[0].activeTakeId, juce::String ("t2"));
+        BP_CHECK_EQ (round->sections[0].takes[1].file, juce::String ("takes/s1-t2.wav"));
+        BP_CHECK_EQ (round->sections[0].takes[1].bars, 4);
+        BP_CHECK_NEAR (round->sections[0].takes[1].sampleRate, 48000.0, 0.001);
+        BP_CHECK (round->sections[0].takes[1].createdAt.toMilliseconds() > 0);
+    }
+
+    // A blank/unknown active id falls back to the first take.
+    Song fallback = song;
+    fallback.sections[0].activeTakeId = "";
+    BP_CHECK (store.upsert (fallback));
+    BP_CHECK_EQ (store.find ("takes")->sections[0].activeTakeId, juce::String ("t1"));
+
+    // At most 8 takes per section.
+    Song many = song;
+    many.sections[0].takes.clear();
+    for (int i = 0; i < 12; ++i)
+    {
+        SongTake take = a;
+        take.id = "x" + juce::String (i);
+        take.file = "takes/s1-x" + juce::String (i) + ".wav";
+        many.sections[0].takes.push_back (take);
+    }
+    BP_CHECK (store.upsert (many));
+    BP_CHECK_EQ (store.find ("takes")->sections[0].takes.size(),
+                 static_cast<size_t> (SongStore::maxTakesPerSection));
+
+    // v1 documents load with no takes and keep the legacy link.
+    SongStore legacy;
+    legacy.fromJson ("[{\"id\":\"v1\",\"name\":\"Old\",\"version\":1,"
+                     "\"sections\":[{\"id\":\"s1\",\"name\":\"Intro\",\"bars\":4,"
+                     "\"snippetId\":7,\"recordedBpm\":118,\"recordedBars\":4}]}]");
+    BP_CHECK_EQ (legacy.size(), 1);
+    const auto* old = legacy.find ("v1");
+    BP_CHECK (old != nullptr);
+    if (old != nullptr)
+    {
+        BP_CHECK (old->sections[0].takes.empty());
+        BP_CHECK (old->sections[0].activeTakeId.isEmpty());
+        BP_CHECK_EQ (old->sections[0].snippetId, 7);
+    }
 }

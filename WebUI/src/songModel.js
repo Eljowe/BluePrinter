@@ -2,11 +2,11 @@
 //
 // A song is a planning document: name, key, tempo, meter and ordered
 // sections. Each section carries a bar count, at most one chord event per
-// bar, a melody/idea line, free multi-line lyrics and one linked library
-// snippet. This module is plain ESM (no DOM, no React) so the backend
-// contract, the Song tab and the SongModel CTest all share one
-// implementation. The C++ SongStore enforces the same limits;
-// normaliseSong is the defensive mirror.
+// bar, a melody/idea line, free multi-line lyrics, takes recorded into the
+// song (v2) and, for old documents, one legacy library snippet. This module
+// is plain ESM (no DOM, no React) so the backend contract, the Song tab and
+// the SongModel CTest all share one implementation. The C++ SongStore
+// enforces the same limits; normaliseSong is the defensive mirror.
 
 import { buildChordCatalog } from "./chords.js";
 import { rootName } from "./utils.js";
@@ -39,6 +39,10 @@ const MAX_LYRICS = 2000;
 const MAX_SYMBOL = 12;
 const MAX_CHORD_NAME = 40;
 const MAX_ID = 32;
+
+// Public limits so the Song tab can disable Add/Duplicate/bar choices with a
+// reason instead of letting normaliseSong truncate the tail of the song.
+export const SONG_LIMITS = { maxSections: MAX_SECTIONS, maxTotalBars: MAX_TOTAL_BARS };
 
 const DENOMINATORS = [1, 2, 4, 8, 16];
 const ID_CHARS = /[^A-Za-z0-9_-]/g;
@@ -97,12 +101,12 @@ function trimmedTo(value, maxChars) {
   return String(value ?? "").trim().slice(0, maxChars);
 }
 
-export function sanitiseId(raw) {
+function sanitiseId(raw) {
   return String(raw ?? "").replace(ID_CHARS, "").slice(0, MAX_ID);
 }
 
 // Section bars are loopable counts: the nearest allowed value in 1..16.
-export function normaliseBars(value) {
+function normaliseBars(value) {
   const target = clampInt(value, 1, 16, 8);
   let best = SECTION_BARS[0];
   let bestDistance = Math.abs(best - target);
@@ -145,13 +149,51 @@ function sectionIdFallback(sections, index) {
   return `s${n}`;
 }
 
+export const MAX_TAKES = 8;
+
+function normaliseTakes(rawTakes, bars) {
+  const out = [];
+  const ids = new Set();
+  for (const raw of Array.isArray(rawTakes) ? rawTakes : []) {
+    if (out.length >= MAX_TAKES) break;
+    if (!raw || typeof raw !== "object") continue;
+    const file = String(raw.file ?? "");
+    if (!file.startsWith("takes/") || file.includes("..") || file.includes("\\")
+      || file.includes(":") || !file.toLowerCase().endsWith(".wav")) continue;
+    const lengthSamples = Math.trunc(Number(raw.lengthSamples));
+    const sampleRate = Number(raw.sampleRate);
+    if (!Number.isFinite(lengthSamples) || lengthSamples <= 0) continue;
+    if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 192000) continue;
+    let id = sanitiseId(raw.id);
+    if (!id || ids.has(id)) {
+      let n = 1;
+      while (ids.has(`t${n}`)) n += 1;
+      id = `t${n}`;
+    }
+    ids.add(id);
+    const bpm = Number(raw.recordedBpm);
+    out.push({
+      id,
+      file,
+      lengthSamples,
+      sampleRate,
+      durationSeconds: lengthSamples / sampleRate,
+      bars: clampInt(raw.bars, 1, 16, Math.max(1, Number(bars) || 1)),
+      recordedBpm: Number.isFinite(bpm) && bpm > 0 ? clampNumber(bpm, 20, 300, 0) : 0,
+      sourceSnippetId: clampInt(raw.sourceSnippetId, 0, Number.MAX_SAFE_INTEGER, 0),
+      createdAt: String(raw.createdAt ?? ""),
+    });
+  }
+  return out;
+}
+
 // Defensive parse of one song payload. Non-objects are rejected (null);
 // every other field is coerced to the same limits SongStore enforces.
 export function normaliseSong(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
 
   const song = {
-    version: 1,
+    version: 2,
     id: sanitiseId(raw.id) || newSongId(),
     name: trimmedTo(raw.name, MAX_NAME) || "Untitled song",
     keyRoot: clampInt(raw.keyRoot, 0, 11, 0),
@@ -176,6 +218,11 @@ export function normaliseSong(raw) {
       id = sectionIdFallback(song.sections, song.sections.length);
 
     const recordedBpm = Number(rawSection.recordedBpm);
+    const sectionTakes = normaliseTakes(rawSection.takes, bars);
+    const requestedActive = sanitiseId(rawSection.activeTakeId);
+    const activeTakeId = sectionTakes.some((take) => take.id === requestedActive)
+      ? requestedActive
+      : sectionTakes[0]?.id ?? "";
     song.sections.push({
       id,
       name: trimmedTo(rawSection.name, MAX_SECTION_NAME) || `Section ${song.sections.length + 1}`,
@@ -188,6 +235,8 @@ export function normaliseSong(raw) {
         ? clampNumber(recordedBpm, 20, 300, 0)
         : 0,
       recordedBars: clampInt(rawSection.recordedBars, 0, 16, 0),
+      takes: sectionTakes,
+      activeTakeId,
     });
   }
 
@@ -228,8 +277,10 @@ export function sectionStartBar(song, index) {
 // --- Rehearsal (0066) ------------------------------------------------------
 
 // The chord held at `bar`: the last chord event at or before it. Chord events
-// are sorted by normaliseChords, but the scan doesn't rely on it.
-function heldChordAt(section, bar) {
+// are sorted by normaliseChords, but the scan doesn't rely on it. Exported for
+// the Song tab's live readout during capture, where the position comes from
+// `songCapture.bar` rather than the playback helper.
+export function chordAtBar(section, bar) {
   let held = null;
   for (const chord of section?.chords ?? []) {
     const at = Number(chord?.bar);
@@ -237,6 +288,40 @@ function heldChordAt(section, bar) {
     if (!held || at >= Number(held.bar)) held = chord;
   }
   return held;
+}
+
+// The next chord *change* after `barInSection`, looking into the following
+// sections when this one has no later event. The player needs to see what is
+// coming before the bar turns over. Returns null at the end of the song.
+export function nextChordAfter(song, sectionIndex, barInSection) {
+  const sections = song?.sections ?? [];
+  if (sections.length === 0) return null;
+
+  const startIndex = Math.max(0, Math.min(sections.length - 1,
+    Number.isFinite(Number(sectionIndex)) ? Math.trunc(Number(sectionIndex)) : 0));
+  const currentBar = Math.max(0,
+    Number.isFinite(Number(barInSection)) ? Math.trunc(Number(barInSection)) : 0);
+
+  for (let index = startIndex; index < sections.length; index += 1) {
+    const section = sections[index];
+    const from = index === startIndex ? currentBar + 1 : 0;
+    let best = null;
+    for (const chord of section?.chords ?? []) {
+      const bar = Number(chord?.bar);
+      if (!Number.isFinite(bar) || bar < from) continue;
+      if (!best || bar < best.bar) best = { bar, chord };
+    }
+    if (best) {
+      return {
+        symbol: best.chord.symbol,
+        name: best.chord.name,
+        sectionIndex: index,
+        sectionName: section.name,
+        barInSection: best.bar,
+      };
+    }
+  }
+  return null;
 }
 
 // The section that owns `bar` (bar < totalBars), plus its first bar.
@@ -306,7 +391,7 @@ export function rehearsalAt(song, positionSamples, { startSample = 0, leadInSamp
       sectionIndex: lastIndex,
       barInSection: lastBarInSection,
       barInSong: bars - 1,
-      chord: heldChordAt(lastSection, lastBarInSection),
+      chord: chordAtBar(lastSection, lastBarInSection),
     };
   }
 
@@ -317,7 +402,7 @@ export function rehearsalAt(song, positionSamples, { startSample = 0, leadInSamp
     sectionIndex: found.index,
     barInSection,
     barInSong: songBar,
-    chord: heldChordAt(sections[found.index], barInSection),
+    chord: chordAtBar(sections[found.index], barInSection),
   };
 }
 
@@ -330,6 +415,49 @@ export function rehearsalStartSample(song, sectionIndex, barSamples) {
   if (!song || !Number.isFinite(barLength) || barLength <= 0) return 0;
   const index = Math.max(0, Math.trunc(Number(sectionIndex) || 0));
   return Math.max(0, sectionStartBar(song, index) * barLength);
+}
+
+// Where whole-song playback is: the same bar math as `rehearsalAt`, but the
+// backend's `songPosition` is absolute and playback never has a count-in, so
+// `startSample` is 0 and `leadInSamples` is 0. A section loop wraps the
+// position inside the section that owns it (the backend wraps `songPlayPos`
+// between the section's start and end), so no reliance on `songSectionIndex`,
+// which is only published when the run starts. `nextChord` looks into the
+// following sections; `barFraction`/`progress` drive the arrangement
+// playhead.
+export function songPlaybackAt(song, positionSamples, { barSamples: barLengthInput = 0, loopSection = false } = {}) {
+  const sections = song?.sections ?? [];
+  const bars = totalBars(song);
+  const barLength = Number(barLengthInput);
+  const position = Number(positionSamples);
+  if (sections.length === 0 || bars <= 0
+      || !Number.isFinite(barLength) || barLength <= 0 || !Number.isFinite(position))
+    return { phase: "idle" };
+
+  let wrapped = Math.max(0, position);
+  if (loopSection) {
+    const found = sectionAtBar(sections, Math.min(bars - 1, Math.floor(wrapped / barLength)));
+    const sectionBars = Math.max(1, Number(sections[found.index].bars) || 1);
+    const start = found.start * barLength;
+    const length = sectionBars * barLength;
+    wrapped = start + (((wrapped - start) % length) + length) % length;
+  }
+
+  const at = rehearsalAt(song, wrapped, {
+    startSample: 0,
+    leadInSamples: 0,
+    barSamples: barLength,
+  });
+  if (at.phase !== "playing") return at;
+
+  const barFraction = Math.min(0.999999,
+    Math.max(0, wrapped / barLength - at.barInSong));
+  return {
+    ...at,
+    barFraction,
+    progress: Math.min(1, Math.max(0, (at.barInSong + barFraction) / bars)),
+    nextChord: nextChordAfter(song, at.sectionIndex, at.barInSection),
+  };
 }
 
 export function formatSongDuration(seconds) {
@@ -351,6 +479,27 @@ export function snippetBarsAtSongTempo(snippet, song) {
 
 // --- Editing helpers (all immutable) -------------------------------------
 
+// Can one more section of `bars` be added (add, duplicate or a preset) without
+// the document hitting the section/bar cap? The helpers below return the song
+// unchanged when this is false; normaliseSong would otherwise silently drop
+// tail sections to fit.
+export function canAddSongSection(song, bars = 8) {
+  if (!song) return false;
+  const nextBars = normaliseBars(bars);
+  return song.sections.length < MAX_SECTIONS
+    && totalBars(song) + nextBars <= MAX_TOTAL_BARS;
+}
+
+// Can this section's bar count change to `bars` without exceeding the total
+// bar cap? Shrinking is always allowed (and section count is unchanged).
+export function canSetSectionBars(song, sectionId, bars) {
+  const section = song?.sections?.find((entry) => entry.id === sectionId);
+  if (!section) return false;
+  const nextBars = normaliseBars(bars);
+  if (nextBars <= section.bars) return true;
+  return totalBars(song) - section.bars + nextBars <= MAX_TOTAL_BARS;
+}
+
 function withSections(song, sections) {
   if (!song) return song;
   return normaliseSong({ ...song, sections }) ?? song;
@@ -369,20 +518,49 @@ function mapSection(song, sectionId, update) {
 
 export function addSection(song, section = {}) {
   if (!song) return song;
+  const bars = normaliseBars(section.bars ?? 8);
+  if (!canAddSongSection(song, bars)) return song;
+
   const id = sanitiseId(section.id)
     || sectionIdFallback(song.sections, song.sections.length);
   const next = {
     id,
     name: trimmedTo(section.name, MAX_SECTION_NAME) || `Section ${song.sections.length + 1}`,
-    bars: section.bars ?? 8,
+    bars,
     chords: section.chords ?? [],
     idea: section.idea ?? "",
     lyrics: section.lyrics ?? "",
     snippetId: section.snippetId ?? 0,
     recordedBpm: section.recordedBpm ?? 0,
     recordedBars: section.recordedBars ?? 0,
+    takes: [],
+    activeTakeId: "",
   };
   return withSections(song, [...song.sections, next]);
+}
+
+// Add one of the named section presets after `afterSectionId` (the selected
+// section), or append it. This replaces the old editor preset chips, which
+// silently renamed and shortened the selected section and dropped chords past
+// the new end. A blank preset keeps the default name ("Section N") and 8 bars.
+export function insertSectionFromPreset(song, presetId, afterSectionId = null) {
+  if (!song) return song;
+  const preset = SECTION_PRESETS.find((entry) => entry.id === presetId) ?? null;
+  const added = addSection(song, preset ? { name: preset.name, bars: preset.bars } : {});
+  // At the section/bar cap addSection refuses; do not reorder the existing
+  // last section on the way out.
+  if (added === song) return song;
+  const addedIndex = added.sections.length - 1;
+  const anchorIndex = afterSectionId
+    ? added.sections.findIndex((entry) => entry.id === afterSectionId)
+    : added.sections.length - 2;
+  const target = anchorIndex < 0 ? addedIndex - 1 : anchorIndex;
+  if (target < 0 || target === addedIndex - 1) return added;
+
+  const sections = [...added.sections];
+  const [moved] = sections.splice(addedIndex, 1);
+  sections.splice(target + 1, 0, moved);
+  return withSections(added, sections);
 }
 
 export function removeSection(song, sectionId) {
@@ -390,7 +568,6 @@ export function removeSection(song, sectionId) {
   const sections = song.sections.filter((section) => section.id !== sectionId);
   return sections.length === song.sections.length ? song : withSections(song, sections);
 }
-
 export function moveSection(song, sectionId, delta) {
   if (!song) return song;
   const index = song.sections.findIndex((section) => section.id === sectionId);
@@ -412,6 +589,7 @@ export function updateSection(song, sectionId, patch = {}) {
 
 export function setSectionBars(song, sectionId, bars) {
   const nextBars = normaliseBars(bars);
+  if (!canSetSectionBars(song, sectionId, nextBars)) return song;
   return mapSection(song, sectionId, (section) => ({
     ...section,
     bars: nextBars,
@@ -451,6 +629,59 @@ export function clearChordAtBar(song, sectionId, bar) {
   }));
 }
 
+// --- Song takes (0068) ----------------------------------------------------
+
+export function activeTake(section) {
+  return (section?.takes ?? []).find((take) => take.id === section?.activeTakeId) ?? null;
+}
+
+export function takeDurationSeconds(take) {
+  const rate = Number(take?.sampleRate);
+  const length = Number(take?.lengthSamples);
+  if (!Number.isFinite(rate) || rate <= 0 || !Number.isFinite(length) || length <= 0) return 0;
+  return length / rate;
+}
+
+// "Take 1" from the backend's "t1" ids; imported/legacy ids fall back to the
+// raw id so a row never renders as an empty label.
+export function takeLabel(take) {
+  const id = String(take?.id ?? "");
+  const match = /^t(\d+)$/.exec(id);
+  if (match) return `Take ${Number(match[1])}`;
+  return id ? `Take ${id}` : "Take";
+}
+
+export function songTakeCoverage(song) {
+  const sections = song?.sections ?? [];
+  return {
+    sections: sections.length,
+    withTakes: sections.filter((section) => (section.takes ?? []).length > 0).length,
+  };
+}
+
+// Duplicate a section's plan (chords/idea/lyrics). Audio is deliberately not
+// copied: a take belongs to one section, and the user can record a new one.
+export function duplicateSection(song, sectionId) {
+  if (!song) return song;
+  const index = song.sections.findIndex((section) => section.id === sectionId);
+  if (index < 0) return song;
+  const source = song.sections[index];
+  if (!canAddSongSection(song, source.bars)) return song;
+  const id = sectionIdFallback(song.sections, song.sections.length);
+  const copy = {
+    ...source,
+    id,
+    name: trimmedTo(`${source.name} copy`, MAX_SECTION_NAME),
+    takes: [],
+    activeTakeId: "",
+    snippetId: 0,
+    recordedBpm: 0,
+    recordedBars: 0,
+  };
+  const sections = [...song.sections];
+  sections.splice(index + 1, 0, copy);
+  return withSections(song, sections);
+}
 // --- Chord suggestions ----------------------------------------------------
 
 function catalogByRoman(song) {
@@ -614,6 +845,29 @@ export function chartText(song, snippetsById = {}) {
   return lines.join("\n").trimEnd();
 }
 
+// Link-picker ordering (0068 P0): library snippets newest first, matched
+// against a free-text query. createdAt is an ISO string from the backend; an
+// invalid/missing value falls back to the numeric id so old session-only
+// snippets still sort deterministically. No cap: the picker itself scrolls.
+export function songLinkOptions(snippets, query = "") {
+  const needle = String(query ?? "").trim().toLowerCase();
+  const matches = (snippet) => {
+    if (!needle) return true;
+    return [snippet?.name, snippet?.key, snippet?.comments]
+      .some((value) => String(value ?? "").toLowerCase().includes(needle));
+  };
+  const createdAt = (snippet) => {
+    const ms = Date.parse(String(snippet?.createdAt ?? ""));
+    return Number.isFinite(ms) ? ms : 0;
+  };
+  const id = (snippet) => {
+    const value = Number(snippet?.id);
+    return Number.isFinite(value) ? value : 0;
+  };
+  return (Array.isArray(snippets) ? snippets : [])
+    .filter(matches)
+    .sort((a, b) => (createdAt(b) - createdAt(a)) || (id(b) - id(a)));
+}
 export function snippetIdsInOrder(song) {
   const seen = new Set();
   const ids = [];

@@ -1,13 +1,18 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { IconX } from "./icons";
 import {
   SCALES,
   STANDARD_TUNING,
+  lockScalePrefill,
   mod12,
+  parseDetectedKey,
+  parseNoteName,
   prefersFlats,
   rootName,
   rootNames,
   scaleById,
   scaleNotes,
+  scalePrefillStep,
   spellPitchClass,
 } from "../utils";
 import {
@@ -57,6 +62,9 @@ function sortedPcs(pcs) {
 // emits a backend event; App owns the session state and the header-tool
 // ownership (Chords is a non-analysis tool beside Tuner/Scales).
 export function Chords({
+  transport,
+  playingKey = "",
+  playingSourceId = -1,
   root = 0,
   scale = "major",
   sevenths = false,
@@ -65,9 +73,23 @@ export function Chords({
   previewScale = null,
   chordSet = [],
   onChange,
+  onPersist,
   onClose,
 }) {
   const popoverRef = useRef(null);
+  const prefillRef = useRef({ source: undefined, locked: false });
+
+  useEffect(() => {
+    const parsed = parseDetectedKey(playingKey);
+    const { state, apply } = scalePrefillStep(prefillRef.current, playingSourceId, parsed);
+    prefillRef.current = state;
+    if (!apply) return;
+    onChange?.({ root: apply.pc, scale: apply.scaleId });
+    onPersist?.(apply.pc, apply.scaleId);
+  }, [playingSourceId, playingKey, onChange, onPersist]);
+
+  const liveNote = parseNoteName(transport?.tunerNote);
+  const liveActive = Boolean(transport?.tunerNote) && Number(transport?.tunerConfidence ?? 0) > 0.5;
   const isScaleMode = view === "scales";
   const previewName = previewScale
     ? `${rootName(previewScale.root, previewScale.scaleId)} ${scaleById(previewScale.scaleId).label}`
@@ -136,8 +158,14 @@ export function Chords({
       ? closestScaleMatches
       : partialScaleMatches;
 
-  const diatonic = ranked.filter((chord) => chord.group === "diatonic");
-  const borrowed = ranked.filter((chord) => chord.group === "borrowed");
+  const diatonic = useMemo(
+    () => catalog.filter((chord) => chord.group === "diatonic"),
+    [catalog],
+  );
+  const borrowed = useMemo(
+    () => catalog.filter((chord) => chord.group === "borrowed"),
+    [catalog],
+  );
   const highlightedName = previewScale ? previewName : keyLabel;
   const fretboardLabel = isScaleMode && !previewScale
     ? "Standard-tuning guitar fretboard, selected notes marked"
@@ -213,8 +241,17 @@ export function Chords({
     onChange?.({ selectedPcs: sortedPcs(chord.pcs) });
   };
 
-  const chooseRoot = (value) => onChange?.({ root: Number(value) });
-  const chooseScale = (value) => onChange?.({ scale: value });
+  const chooseRoot = (value) => {
+    const nextRoot = Number(value);
+    prefillRef.current = lockScalePrefill(prefillRef.current);
+    onChange?.({ root: nextRoot });
+    onPersist?.(nextRoot, scale);
+  };
+  const chooseScale = (value) => {
+    prefillRef.current = lockScalePrefill(prefillRef.current);
+    onChange?.({ scale: value });
+    onPersist?.(root, value);
+  };
   const chooseView = (nextView) => onChange?.({ view: nextView });
   const chooseScaleSuggestion = (match) => {
     const same = previewScale
@@ -225,18 +262,22 @@ export function Chords({
     });
   };
 
-  const noteFlags = (pc) => ({
+  const noteFlags = (pc, midi = null) => ({
     inScale: scalePcSet.has(pc),
     root: pc === mod12(root),
     selected: selectedSet.has(pc),
+    live: Boolean(liveActive && liveNote && (
+      midi != null && liveNote.midi != null ? liveNote.midi === midi : liveNote.pc === pc
+    )),
   });
 
-  const noteState = (pc) => {
-    const flags = noteFlags(pc);
+  const noteState = (pc, midi = null) => {
+    const flags = noteFlags(pc, midi);
     const classes = ["chords-note"];
     if (flags.inScale) classes.push("is-in-scale");
     if (flags.root) classes.push("is-root");
     if (flags.selected) classes.push("is-selected");
+    if (flags.live) classes.push("is-live");
     return classes.join(" ");
   };
 
@@ -276,12 +317,16 @@ export function Chords({
   const chordNotes = (chord) => spellSelectedNotes(chord.pcs, analysisRoot, analysisScale);
 
   const suggestion = (chord) => {
-    const isMatch = chord.containsAll;
+    const chordPcs = sortedPcs(chord.pcs);
+    const isExact = selected.length > 0
+      && selected.length === chordPcs.length
+      && chordPcs.every((pc, i) => pc === selected[i]);
+    const isMatch = selected.length > 0 && selected.every((pc) => chordPcs.includes(pc));
     const inSet = collectedKeys.has(chordSetKey(chord));
     return (
       <div
         key={chord.id}
-        className={`chords-suggestion is-chord ${isMatch ? "is-match" : ""} ${inSet ? "is-in-set" : ""}`.trim()}
+        className={`chords-suggestion is-chord ${isExact ? "is-exact" : ""} ${isMatch ? "is-match" : ""} ${inSet ? "is-in-set" : ""}`.trim()}
       >
         <button
           type="button"
@@ -289,14 +334,13 @@ export function Chords({
           onClick={() => chooseChord(chord)}
           title={`${chord.name} — load these notes${chord.label ? ` (${chord.label})` : ""}`}
           aria-label={`Inspect ${chord.roman}, ${chord.name}, notes ${chord.notes.join(" ")}${chord.label ? `, ${chord.label}` : ""}`}
+          aria-pressed={isExact}
         >
           <span className="chords-suggestion-roman">{chord.roman}</span>
           <span className="chords-suggestion-main">
             <span className="chords-suggestion-name">{chord.symbol}</span>
             <span className="chords-suggestion-notes">{chord.notes.join(" ")}</span>
           </span>
-          {chord.label ? <span className="chords-suggestion-tag">{chord.label}</span> : null}
-          {isMatch ? <span className="chords-suggestion-match">{chord.matched}/{selected.length}</span> : null}
         </button>
         <button
           type="button"
@@ -378,7 +422,7 @@ export function Chords({
     >
       <div className="chords-popover-header">
         <div className="chords-heading">
-          <span className="chords-popover-title">{isScaleMode ? "Find scales" : "Chords"}</span>
+          <span className="chords-popover-title">Analysis</span>
           <span className="chords-key-context">
             {previewName || (isScaleMode ? "Pick notes to find scales" : keyLabel)}
           </span>
@@ -460,191 +504,79 @@ export function Chords({
               </div>
             </>
           )}
+
+          {onClose ? (
+            <button
+              type="button"
+              className="icon-btn chords-close-btn"
+              onClick={onClose}
+              title="Close analysis (Esc)"
+              aria-label="Close analysis"
+            >
+              <IconX size={14} />
+            </button>
+          ) : null}
         </div>
       </div>
 
-      {isScaleMode && collectedChords.length === 0 ? null : (
-        <section className="chords-set" aria-label="Chord set">
-          <div className="chords-set-head">
-            <span className="chords-kicker">Chord set</span>
-            <span className="chords-set-count">
-              {collectedChords.length
-                ? `${collectedChords.length} selected`
-                : "empty · add chords with +"}
-            </span>
-            {collectedChords.length ? (
-              <button
-                type="button"
-                className="chords-set-clear"
-                onClick={() => onChange?.({ chordSet: [] })}
-              >
-                Clear set
-              </button>
-            ) : null}
-          </div>
-
-          {collectedChords.length ? (
-            <>
-              <div className="chords-chip-row">
-                {collectedChords.map((chord) => {
-                  const key = chordSetKey(chord);
-                  const notes = chordNotes(chord).join(" ");
-                  return (
-                    <div className="chords-chip" key={key}>
-                      <button
-                        type="button"
-                        className="chords-chip-main"
-                        onClick={() => inspectChord(chord)}
-                        title={`Inspect ${chord.name} — ${notes}`}
-                        aria-label={`Inspect ${chord.name}, notes ${notes}`}
-                      >
-                        <span className="chords-chip-symbol">{chord.symbol}</span>
-                        <span className="chords-chip-notes">{notes}</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="chords-chip-remove"
-                        onClick={() => toggleChordSet(chord)}
-                        aria-label={`Remove ${chord.name} from the chord set`}
-                        title="Remove from the chord set"
-                      >
-                        ×
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              <div className="chords-fit-row">
-                <span className="chords-fit-label">
-                  {chordFitScales.length
-                    ? `Scales fitting all ${collectedChords.length}`
-                    : "Scales fitting all"}
-                </span>
-                {chordFitScales.length ? (
-                  <div className="chords-scale-chips">{chordFitScales.map(scaleChip)}</div>
-                ) : (
-                  <span className="chords-set-empty">
-                    No single scale contains every tone of these chords.
-                  </span>
-                )}
-              </div>
-            </>
-          ) : (
-            <p className="chords-set-hint">
-              Click <strong>+</strong> on a chord — or “Add to set” under Detected chord — to collect it.
-              Every scale that contains all of them is listed here.
-            </p>
-          )}
-        </section>
-      )}
-
-      <div className="chords-body">
-        <aside
-          className="chords-suggestions"
-          aria-label={isScaleMode ? "Scale suggestions" : "Chord suggestions"}
-        >
-          <div className={`chords-detected-card ${identified ? "has-chord" : ""}`.trim()} aria-live="polite">
-            <div className="chords-detected-head">
-              <span className="chords-kicker">{isScaleMode ? "Selected notes" : "Detected chord"}</span>
-              <div className="chords-detected-actions">
-                {isScaleMode ? null : (
-                  <button
-                    type="button"
-                    className={`chords-detected-add ${identifiedInSet ? "is-on" : ""}`.trim()}
-                    onClick={() => identified && toggleChordSet(identified)}
-                    disabled={!identified}
-                    aria-pressed={identifiedInSet}
-                    title={identified
-                      ? (identifiedInSet ? "Already in the chord set" : "Add this chord to the chord set")
-                      : "Select three or four notes to detect a chord"}
-                  >
-                    {identifiedInSet ? "In set" : "Add to set"}
-                  </button>
-                )}
+      {/* Band 1: Detected chord readout + 1-octave Piano */}
+      <div className="chords-stage">
+        <div className={`chords-detected-card ${identified ? "has-chord" : ""}`.trim()} aria-live="polite">
+          <div className="chords-detected-head">
+            <span className="chords-kicker">{isScaleMode ? "Selected notes" : "Detected chord"}</span>
+            <div className="chords-detected-actions">
+              {isScaleMode ? null : (
                 <button
                   type="button"
-                  className="chords-clear"
-                  onClick={clearSelection}
-                  disabled={selected.length === 0}
+                  className={`chords-detected-add ${identifiedInSet ? "is-on" : ""}`.trim()}
+                  onClick={() => identified && toggleChordSet(identified)}
+                  disabled={!identified}
+                  aria-pressed={identifiedInSet}
+                  title={identified
+                    ? (identifiedInSet ? "Already in the chord set" : "Add this chord to the chord set")
+                    : "Select three or four notes to detect a chord"}
                 >
-                  Clear
+                  {identifiedInSet ? "In set" : "+ Set"}
                 </button>
-              </div>
-            </div>
-            <div className="chords-detected-main">
-              <span className={`chords-detected-symbol ${identified ? "" : "is-muted"}`.trim()}>
-                {identified ? identified.symbol : selected.length >= 3 ? "?" : "–"}
-              </span>
-              <span className="chords-detected-name">
-                {identified
-                  ? identified.name
-                  : selected.length >= 3
-                    ? "Unrecognised shape"
-                    : selected.length
-                      ? `${selected.length} notes`
-                      : "Pick notes"}
-              </span>
-            </div>
-            <div className="chords-detected-notes">
-              {selected.length ? selectedNames.join("  ") : "Tap the piano or fretboard to begin"}
+              )}
+              <button
+                type="button"
+                className="chords-clear"
+                onClick={clearSelection}
+                disabled={selected.length === 0}
+              >
+                Clear
+              </button>
             </div>
           </div>
-
-          <p className="chords-hint">
-            {isScaleMode
-              ? selected.length < 2
-                ? "Pick at least 2 notes to see scales that contain them"
-                : fullScaleMatches.length
-                  ? `${fullScaleMatches.length} scale${fullScaleMatches.length === 1 ? "" : "s"} contain all ${selected.length} notes · choose one to highlight it`
-                  : `${scaleSuggestionPool.length} closest scale${scaleSuggestionPool.length === 1 ? "" : "s"} · no scale contains every note`
-              : selected.length
-                ? `${ranked.length} compatible chord${ranked.length === 1 ? "" : "s"} · click a row to inspect, + to collect`
-                : `Chords in ${keyLabel} · scale tones highlighted`}
-          </p>
-
-          <div className="chords-suggestion-scroll is-scroll">
-            {isScaleMode ? (
-              selected.length < 2 ? (
-                <p className="chords-empty">Select two or more notes on the piano or fretboard.</p>
-              ) : scaleSuggestionPool.length === 0 ? (
-                <p className="chords-empty">No scale contains these notes. Try removing one.</p>
-              ) : fullScaleMatches.length ? (
-                <section className="chords-group" aria-label="Scales containing all selected notes">
-                  <h3 className="chords-group-title">
-                    Contains all notes <span>{fullScaleMatches.length}</span>
-                  </h3>
-                  <div className="chords-suggestion-list">{scaleSuggestionPool.map(scaleSuggestion)}</div>
-                </section>
-              ) : (
-                <section className="chords-group" aria-label="Closest scale fits">
-                  <h3 className="chords-group-title">
-                    Closest fits <span>{scaleSuggestionPool.length} scales</span>
-                  </h3>
-                  <div className="chords-suggestion-list">{scaleSuggestionPool.map(scaleSuggestion)}</div>
-                </section>
-              )
-            ) : (
-              <>
-                <section className="chords-group" aria-label="Chords in key">
-                  <h3 className="chords-group-title">
-                    In key <span>{keyLabel}</span>
-                  </h3>
-                  <div className="chords-suggestion-list">{diatonic.map(suggestion)}</div>
-                </section>
-
-                <section className="chords-group" aria-label="Borrowed chords">
-                  <h3 className="chords-group-title">
-                    Borrowed <span>colour options</span>
-                  </h3>
-                  <div className="chords-suggestion-list">{borrowed.map(suggestion)}</div>
-                </section>
-              </>
-            )}
+          <div className="chords-detected-main">
+            <span className={`chords-detected-symbol ${identified ? "" : "is-muted"}`.trim()}>
+              {identified ? identified.symbol : selected.length >= 3 ? "?" : "–"}
+            </span>
+            <span className="chords-detected-name">
+              {identified
+                ? identified.name
+                : selected.length >= 3
+                  ? "Unrecognised shape"
+                  : selected.length
+                    ? `${selected.length} note${selected.length === 1 ? "" : "s"}`
+                    : "Pick notes"}
+            </span>
           </div>
-        </aside>
+          <div className="chords-detected-notes">
+            {selected.length ? selectedNames.join(" · ") : "Click piano or fretboard"}
+          </div>
+          <div className={`chords-live-bar ${liveActive && liveNote ? "is-live" : ""}`}>
+            <span className="chords-live-dot" aria-hidden="true" />
+            <span>
+              {liveActive && liveNote
+                ? `Live: ${noteName(liveNote.pc)}`
+                : "Play a note to highlight"}
+            </span>
+          </div>
+        </div>
 
-        <div className="chords-instruments">
+        <div className="chords-piano-box">
           <div className="chords-instrument-head">
             <span className="chords-instrument-title">Piano</span>
             <span className="chords-instrument-hint">One octave · click to toggle</span>
@@ -682,88 +614,185 @@ export function Chords({
               ))}
             </div>
           </div>
+        </div>
+      </div>
 
-          <div className="chords-instrument-head chords-fretboard-head">
-            <span className="chords-instrument-title">Guitar</span>
-            <span className="chords-instrument-hint">Standard tuning · 0–{FRETS} frets</span>
-            <div className="chords-fretboard-nav" role="group" aria-label="Fretboard scroll">
-              <button
-                type="button"
-                className="chords-scroll-btn"
-                onClick={() => scrollFrets(-1)}
-                disabled={!fretScroll.left}
-                aria-label="Scroll fretboard left"
-              >
-                ‹
-              </button>
-              <button
-                type="button"
-                className="chords-scroll-btn"
-                onClick={() => scrollFrets(1)}
-                disabled={!fretScroll.right}
-                aria-label="Scroll fretboard right"
-              >
-                ›
-              </button>
-            </div>
-          </div>
-          <div
-            className="chords-fretboard-scroll"
-            ref={fretScrollRef}
-            role="region"
-            tabIndex={0}
-            onScroll={updateFretScroll}
-            onKeyDown={handleFretKeyDown}
-            aria-label="Guitar fretboard. Use the arrow keys, Home, End or the scroll buttons to move across the frets."
-          >
-            <div
-              className="chords-fretboard"
-              style={{ "--fret-count": String(FRETS + 1), minWidth: `${FRETBOARD_MIN_WIDTH}px` }}
-              role="group"
-              aria-label={fretboardLabel}
+      {/* Band 2: Full-width Guitar Fretboard */}
+      <div className="chords-fretboard-section">
+        <div className="chords-instrument-head chords-fretboard-head">
+          <span className="chords-instrument-title">Guitar</span>
+          <span className="chords-instrument-hint">Standard tuning · 0–{FRETS}</span>
+          {isScaleMode && !previewScale ? (
+            <span className="chords-scale-inline is-empty">Pick notes to find scales</span>
+          ) : (
+            <span className="chords-scale-inline">
+              <strong>{scaleNoteList[0]?.name}</strong> {scaleDef.label}: {scaleNoteList.map((note) => note.name).join(" ")}
+            </span>
+          )}
+          <div className="chords-fretboard-nav" role="group" aria-label="Fretboard scroll">
+            <button
+              type="button"
+              className="chords-scroll-btn"
+              onClick={() => scrollFrets(-1)}
+              disabled={!fretScroll.left}
+              aria-label="Scroll fretboard left"
             >
-              <div className="chords-fret-numbers" aria-hidden="true">
-                <span className="chords-string-name" />
-                {Array.from({ length: FRETS + 1 }, (_, fret) => (
-                  <span key={fret} className="chords-fret-number">{fret}</span>
-                ))}
-              </div>
-              {[...STANDARD_TUNING].reverse().map((string) => (
-                <div className="chords-string" key={string.midi}>
-                  <span className="chords-string-name">{string.label}</span>
-                  {Array.from({ length: FRETS + 1 }, (_, fret) => {
-                    const midi = string.midi + fret;
-                    const pc = mod12(midi);
-                    return (
-                      <button
-                        key={fret}
-                        type="button"
-                        className={noteState(pc)}
-                        aria-label={noteAria(pc, `string ${string.label}, fret ${fret}`)}
-                        aria-pressed={selectedSet.has(pc)}
-                        title={`${noteName(pc)} · string ${string.label}, fret ${fret}`}
-                        onClick={() => togglePc(pc)}
-                      >
-                        <span className="chords-fret-note">{noteName(pc)}</span>
-                      </button>
-                    );
-                  })}
-                </div>
+              ‹
+            </button>
+            <button
+              type="button"
+              className="chords-scroll-btn"
+              onClick={() => scrollFrets(1)}
+              disabled={!fretScroll.right}
+              aria-label="Scroll fretboard right"
+            >
+              ›
+            </button>
+          </div>
+        </div>
+        <div
+          className="chords-fretboard-scroll"
+          ref={fretScrollRef}
+          role="region"
+          tabIndex={0}
+          onScroll={updateFretScroll}
+          onKeyDown={handleFretKeyDown}
+          aria-label="Guitar fretboard. Use the arrow keys, Home, End or the scroll buttons to move across the frets."
+        >
+          <div
+            className="chords-fretboard"
+            style={{ "--fret-count": String(FRETS + 1), minWidth: `${FRETBOARD_MIN_WIDTH}px` }}
+            role="group"
+            aria-label={fretboardLabel}
+          >
+            <div className="chords-fret-numbers" aria-hidden="true">
+              <span className="chords-string-name" />
+              {Array.from({ length: FRETS + 1 }, (_, fret) => (
+                <span key={fret} className="chords-fret-number">{fret}</span>
               ))}
             </div>
+            {[...STANDARD_TUNING].reverse().map((string) => (
+              <div className="chords-string" key={string.midi}>
+                <span className="chords-string-name">{string.label}</span>
+                {Array.from({ length: FRETS + 1 }, (_, fret) => {
+                  const midi = string.midi + fret;
+                  const pc = mod12(midi);
+                  return (
+                    <button
+                      key={fret}
+                      type="button"
+                      className={noteState(pc, midi)}
+                      aria-label={noteAria(pc, `string ${string.label}, fret ${fret}`)}
+                      aria-pressed={selectedSet.has(pc)}
+                      title={`${noteName(pc)} · string ${string.label}, fret ${fret}`}
+                      onClick={() => togglePc(pc)}
+                    >
+                      <span className="chords-fret-note">{noteName(pc)}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
           </div>
-          {isScaleMode && !previewScale ? (
-            <p className="chords-scale-summary is-empty">
-              Choose a suggested scale to highlight its notes.
-            </p>
-          ) : (
-            <p className="chords-scale-summary">
-              <span className="chords-scale-root">{scaleNoteList[0]?.name}</span>
-              {" "}
-              {scaleDef.label}: {scaleNoteList.map((note) => note.name).join(" ")}
-            </p>
-          )}
         </div>
+      </div>
+
+      {/* Band 3: Chord set (shown only once the user collects chords) */}
+      {collectedChords.length > 0 ? (
+        <section className="chords-set" aria-label="Chord set">
+          <div className="chords-set-head">
+            <span className="chords-kicker">Chord set</span>
+            <span className="chords-set-count">{collectedChords.length} selected</span>
+            <button
+              type="button"
+              className="chords-set-clear"
+              onClick={() => onChange?.({ chordSet: [] })}
+            >
+              Clear set
+            </button>
+          </div>
+          <div className="chords-chip-row">
+            {collectedChords.map((chord) => {
+              const key = chordSetKey(chord);
+              const notes = chordNotes(chord).join(" ");
+              return (
+                <div className="chords-chip" key={key}>
+                  <button
+                    type="button"
+                    className="chords-chip-main"
+                    onClick={() => inspectChord(chord)}
+                    title={`Inspect ${chord.name} — ${notes}`}
+                    aria-label={`Inspect ${chord.name}, notes ${notes}`}
+                  >
+                    <span className="chords-chip-symbol">{chord.symbol}</span>
+                    <span className="chords-chip-notes">{notes}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="chords-chip-remove"
+                    onClick={() => toggleChordSet(chord)}
+                    aria-label={`Remove ${chord.name} from the chord set`}
+                    title="Remove from the chord set"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+          <div className="chords-fit-row">
+            <span className="chords-fit-label">
+              Scales fitting all {collectedChords.length}
+            </span>
+            {chordFitScales.length ? (
+              <div className="chords-scale-chips">{chordFitScales.map(scaleChip)}</div>
+            ) : (
+              <span className="chords-set-empty">
+                No single scale contains every tone of these chords.
+              </span>
+            )}
+          </div>
+        </section>
+      ) : null}
+
+      {/* Band 4: Full-width Chord Pads or Scale Finder */}
+      <div
+        className="chords-palette"
+        aria-label={isScaleMode ? "Scale suggestions" : "Chord suggestions"}
+      >
+        {isScaleMode ? (
+          selected.length < 2 ? (
+            <p className="chords-empty">Select two or more notes on the piano or fretboard to find matching scales.</p>
+          ) : scaleSuggestionPool.length === 0 ? (
+            <p className="chords-empty">No scale contains these notes. Try removing one.</p>
+          ) : (
+            <section className="chords-group" aria-label="Matching scales">
+              <h3 className="chords-group-title">
+                {fullScaleMatches.length ? "Contains all notes" : "Closest fits"}
+                <span>{scaleSuggestionPool.length}</span>
+              </h3>
+              <div className="chords-scale-chips chords-scale-chips--grid">
+                {scaleSuggestionPool.map(scaleChip)}
+              </div>
+            </section>
+          )
+        ) : (
+          <>
+            <section className="chords-group" aria-label="Chords in key">
+              <h3 className="chords-group-title">
+                In key <span>{keyLabel} · click a pad to inspect, + to collect</span>
+              </h3>
+              <div className="chords-pad-grid chords-pad-grid--diatonic">{diatonic.map(suggestion)}</div>
+            </section>
+
+            <section className="chords-group" aria-label="Borrowed chords">
+              <h3 className="chords-group-title">
+                Borrowed <span>colour options</span>
+              </h3>
+              <div className="chords-pad-grid chords-pad-grid--borrowed">{borrowed.map(suggestion)}</div>
+            </section>
+          </>
+        )}
       </div>
     </div>
   );

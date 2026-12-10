@@ -162,6 +162,101 @@ BP_TEST (TakeRecorder_overdubStagesSelectedAndReplacesIt)
     BP_CHECK_NEAR (rec.getSelectedTakePeaks()[0], 9.0f, 0.0001f);
 }
 
+BP_TEST (TakeRecorder_stageFreshClearsThenArmFlipsAtomics)
+{
+    TakeRecorder rec;
+    auto record = ramp (1, 4, 5.0f);
+
+    // Staging clears the shared buffer on the message thread.
+    rec.stageFresh (record);
+    BP_CHECK_NEAR (record.getSample (0, 0), 0.0f, 0.0001f);
+
+    rec.armFreshStaged();
+    BP_CHECK (rec.isRecordingRequested());
+    BP_CHECK (rec.getState() == TakeRecorder::State::Recording);
+    BP_CHECK_EQ (rec.getWritePos(), static_cast<int64_t> (0));
+    BP_CHECK (! rec.isOverdubCapture());
+}
+
+BP_TEST (TakeRecorder_stageOverdubCopiesTheTakeThenArmStartsAfterIt)
+{
+    TakeRecorder rec;
+    rec.addTake (take (1, 4, 10.0f), 4, {}); // 10,11,12,13
+    auto record = ramp (1, 8, 0.0f);
+
+    BP_CHECK (rec.stageOverdub (record));
+    BP_CHECK_NEAR (record.getSample (0, 0), 10.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 3), 13.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 4), 0.0f, 0.0001f);
+
+    rec.armOverdubStaged();
+    BP_CHECK (rec.isRecordingRequested());
+    BP_CHECK (rec.isOverdubCapture());
+    BP_CHECK_EQ (rec.getWritePos(), static_cast<int64_t> (4));
+}
+
+BP_TEST (TakeRecorder_stageOverdubWithoutSelectionFails)
+{
+    TakeRecorder rec;
+    auto record = ramp (1, 4, 7.0f);
+    BP_CHECK (! rec.stageOverdub (record));
+    BP_CHECK_NEAR (record.getSample (0, 0), 7.0f, 0.0001f); // untouched
+}
+
+BP_TEST (TakeRecorder_stageAndArmFreshAreSeparable)
+{
+    TakeRecorder rec;
+    auto record = ramp (1, 8, 100.0f);
+
+    // Staging only clears the record buffer; it does not start capture.
+    rec.stageFresh (record);
+    for (int i = 0; i < 8; ++i)
+        BP_CHECK_NEAR (record.getSample (0, i), 0.0f, 0.0001f);
+    BP_CHECK (rec.getState() == TakeRecorder::State::Idle);
+    BP_CHECK (! rec.isRecordingRequested());
+
+    // Arming flips the atomics and starts capture at the buffer start.
+    rec.armFreshStaged();
+    BP_CHECK (rec.isRecordingRequested());
+    BP_CHECK (rec.getState() == TakeRecorder::State::Recording);
+    BP_CHECK_EQ (rec.getWritePos(), static_cast<int64_t> (0));
+    BP_CHECK (! rec.isFinalizePending());
+
+    rec.finish();
+    rec.consumeFinalizePending();
+}
+
+BP_TEST (TakeRecorder_stageAndArmOverdubAreSeparable)
+{
+    TakeRecorder rec;
+    auto record = ramp (1, 16, 100.0f);
+
+    // No selection: staging fails without touching the buffer.
+    BP_CHECK (! rec.stageOverdub (record));
+    BP_CHECK_NEAR (record.getSample (0, 0), 100.0f, 0.0001f);
+
+    rec.addTake (take (1, 4, 0.0f), 4, {});  // 0,1,2,3
+    BP_CHECK (rec.stageOverdub (record));
+    BP_CHECK_NEAR (record.getSample (0, 0), 0.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 1), 1.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 2), 2.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 3), 3.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 4), 0.0f, 0.0001f);
+    BP_CHECK_NEAR (record.getSample (0, 15), 0.0f, 0.0001f);
+    BP_CHECK (! rec.isOverdubCapture());
+    BP_CHECK_EQ (rec.getWritePos(), static_cast<int64_t> (0));
+
+    // Arming starts the layer capture after the staged take.
+    rec.armOverdubStaged();
+    BP_CHECK (rec.isOverdubCapture());
+    BP_CHECK (rec.isRecordingRequested());
+    BP_CHECK (rec.getState() == TakeRecorder::State::Recording);
+    BP_CHECK_EQ (rec.getWritePos(), static_cast<int64_t> (4));
+
+    rec.finish();
+    rec.consumeOverdubCapture();
+}
+
 BP_TEST (TakeRecorder_clearTakesResetsTheStack)
 {
     TakeRecorder rec;

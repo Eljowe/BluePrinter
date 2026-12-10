@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BACKEND_EVENTS,
   FRONTEND_EVENTS,
@@ -51,12 +51,8 @@ export default function UiZoomControl({ effectivePercent, isFit, onStep, onFit }
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [windowState.standalone, windowState.maximised]);
 
-  const canZoomOut = effectivePercent > 50;
+  const canZoomOut = effectivePercent > 40;
   const canZoomIn = effectivePercent < 300;
-
-  const toggleMaximise = useCallback(() => {
-    emit(FRONTEND_EVENTS.setMaximised, { enabled: !windowState.maximised });
-  }, [windowState.maximised]);
 
   const readoutLabel = isFit
     ? `Fit · ${effectivePercent}%`
@@ -97,18 +93,6 @@ export default function UiZoomControl({ effectivePercent, isFit, onStep, onFit }
           +
         </button>
       </div>
-
-      {windowState.standalone ? (
-        <button
-          type="button"
-          className="ui-maximise"
-          onClick={toggleMaximise}
-          aria-pressed={windowState.maximised}
-          title="Fill the screen with the largest aspect-correct window (F11)"
-        >
-          {windowState.maximised ? "Restore" : "Maximise"}
-        </button>
-      ) : null}
     </div>
   );
 }

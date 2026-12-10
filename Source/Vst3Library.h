@@ -1,6 +1,7 @@
 #pragma once
 
 #include <JuceHeader.h>
+#include <atomic>
 #include <set>
 
 // Folder-wide metadata for VST3 plugins: the blocklist of plugins to skip
@@ -17,7 +18,7 @@ class Vst3Library
 {
 public:
     Vst3Library();
-    ~Vst3Library() = default;
+    ~Vst3Library();
 
     // === Blocklist ===
     // A set of .vst3 file paths that should be skipped during scan,
@@ -101,6 +102,12 @@ private:
     mutable juce::CriticalSection availableLock;
 
     std::atomic<bool> skipStateRestore { false };
+
+    // Lifetime guard for describeVst3FileAsync. The apartment task and the
+    // polling DescribeWaiter each hold their own copy of the shared_ptr and
+    // stop instead of touching `this` once the library has been destroyed
+    // (a scan can outlive the processor on shutdown).
+    std::shared_ptr<std::atomic<bool>> aliveToken = std::make_shared<std::atomic<bool>> (true);
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (Vst3Library)
 };

@@ -456,8 +456,9 @@ function ChainPanel({
   const latencyMs = Number(levels?.latencyMs);
   const latencySamples = Number(levels?.latencySamples);
   return (
-    <div className="fx-chain-panel" data-chain={chain}>
-      <header className="fx-chain-header">
+    <div className={`fx-chain-panel ${mutedDraft ? "is-muted" : ""} ${soloDraft ? "is-solo" : ""}`.trim()} data-chain={chain}>
+      {/* Row 1: Identity bar — inline name, presets, add plugin, remove chain */}
+      <header className="fx-strip-head">
         <input
           type="text"
           className="fx-chain-name"
@@ -471,57 +472,112 @@ function ChainPanel({
           title="Chain name"
           aria-label="Chain name"
         />
-        <label
-          className={`fx-midi-toggle ${recordOnCapture ? "is-on" : ""}`}
-          title="Include this chain's output in take and loop captures"
-        >
-          <input type="checkbox" checked={recordOnCapture} onChange={(e) => toggleRecord(e.target.checked)} />
-          <span className="fx-midi-toggle-box" aria-hidden="true" />
-          Record
-        </label>
-        <label
-          className={`fx-midi-toggle ${wantsMidi ? "is-on" : ""}`}
-          title="Pass the MIDI buffer to this chain's plugins (note-aware amp sims, synths, arpeggiators)"
-        >
-          <input type="checkbox" checked={wantsMidi} onChange={(e) => toggleMidi(e.target.checked)} />
-          <span className="fx-midi-toggle-box" aria-hidden="true" />
-          MIDI
-        </label>
-        <button
-          type="button"
-          className={`fx-midi-toggle ${showMidiChannels ? "is-on" : ""}`}
-          onClick={() => setShowMidiChannels((v) => !v)}
-          title="Which MIDI channels (1–16) this chain listens to"
-          aria-expanded={showMidiChannels}
-        >
-          Ch
-        </button>
-        <ChainPresetMenu
-          chain={chain}
-          presets={presets}
-          hasContent={slots.length + pending > 0}
-          busy={pending > 0 || restoring}
-        />
-        <button
-          type="button"
-          className="btn btn-sm"
-          onClick={onPickFile}
-          title="Pick a .vst3 file to add"
-          disabled={scanning}
-        >
-          <IconPlus size={13} />
-          Add
-        </button>
-        <button
-          type="button"
-          className="icon-btn icon-btn-danger"
-          onClick={onRemoveChain}
-          title="Remove this chain"
-          aria-label="Remove chain"
-        >
-          <IconTrash size={13} />
-        </button>
+        <div className="fx-strip-head-actions">
+          <ChainPresetMenu
+            chain={chain}
+            presets={presets}
+            hasContent={slots.length + pending > 0}
+            busy={pending > 0 || restoring}
+          />
+          <button
+            type="button"
+            className="btn btn-sm fx-add-plugin-btn"
+            onClick={onPickFile}
+            title="Pick a .vst3 file to add"
+            disabled={scanning}
+          >
+            <IconPlus size={12} />
+            Plugin
+          </button>
+          <button
+            type="button"
+            className="icon-btn icon-btn-danger fx-remove-chain-btn"
+            onClick={onRemoveChain}
+            title="Remove this chain"
+            aria-label="Remove chain"
+          >
+            <IconTrash size={13} />
+          </button>
+        </div>
       </header>
+
+      {/* Row 2: Routing & Channel Strip Switches (In, MIDI/Ch | Rec, S, M, Mon) */}
+      <div className="fx-strip-routing">
+        <div className="fx-routing-left">
+          <div className="fx-input-checks" title="Which input channels feed this chain">
+            <span className="fx-input-checks-label">In</span>
+            {Array.from({ length: channelCount }, (_, i) => i).map((ch) => (
+              <button
+                key={ch}
+                type="button"
+                className={`fx-input-chip ${inputs.includes(ch) ? "is-on" : ""}`}
+                onClick={() => toggleInput(ch)}
+                title={`Input channel ${ch + 1}`}
+                aria-pressed={inputs.includes(ch)}
+              >
+                {ch + 1}
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            className={`fx-chip-btn ${wantsMidi ? "is-on" : ""}`}
+            onClick={() => toggleMidi(!wantsMidi)}
+            aria-pressed={wantsMidi}
+            title="Pass MIDI to this chain's plugins"
+          >
+            MIDI
+          </button>
+          <button
+            type="button"
+            className={`fx-chip-btn ${showMidiChannels ? "is-on" : ""}`}
+            onClick={() => setShowMidiChannels((v) => !v)}
+            title={`MIDI channels (${midiLabel})`}
+            aria-expanded={showMidiChannels}
+          >
+            Ch
+          </button>
+        </div>
+
+        <div className="fx-routing-right" role="group" aria-label="Chain mix flags">
+          <button
+            type="button"
+            className={`fx-chip-btn fx-chip-btn--rec ${recordOnCapture ? "is-on" : ""}`}
+            onClick={() => toggleRecord(!recordOnCapture)}
+            aria-pressed={recordOnCapture}
+            title="Record: include this chain's output in take and loop captures"
+          >
+            Rec
+          </button>
+          <button
+            type="button"
+            className={`fx-chip-btn fx-chip-btn--solo ${soloDraft ? "is-on" : ""}`}
+            onClick={() => toggleSolo(!soloDraft)}
+            aria-pressed={soloDraft}
+            title="Solo in monitor (capture unchanged)"
+          >
+            S
+          </button>
+          <button
+            type="button"
+            className={`fx-chip-btn fx-chip-btn--mute ${mutedDraft ? "is-on" : ""}`}
+            onClick={() => toggleMute(!mutedDraft)}
+            aria-pressed={mutedDraft}
+            title="Hard mute: exclude from both monitor and capture"
+          >
+            M
+          </button>
+          <button
+            type="button"
+            className={`fx-chip-btn fx-chip-btn--mon ${monitorMutedDraft ? "is-on" : ""}`}
+            onClick={() => toggleMonitorMute(!monitorMutedDraft)}
+            aria-pressed={monitorMutedDraft}
+            title="Monitor mute: silence in monitor only (capture unchanged)"
+          >
+            Mon
+          </button>
+        </div>
+      </div>
 
       {showMidiChannels ? (
         <div className="fx-midi-channels">
@@ -550,128 +606,75 @@ function ChainPanel({
         </div>
       ) : null}
 
-      <div className="fx-chain-controls">
-        <div className="fx-input-checks" title="Which input channels feed this chain">
-          <span className="fx-input-checks-label">In</span>
-          {Array.from({ length: channelCount }, (_, i) => i).map((ch) => (
-            <button
-              key={ch}
-              type="button"
-              className={`fx-input-chip ${inputs.includes(ch) ? "is-on" : ""}`}
-              onClick={() => toggleInput(ch)}
-              title={`Input channel ${ch + 1}`}
-              aria-pressed={inputs.includes(ch)}
-            >
-              {ch + 1}
-            </button>
-          ))}
+      {/* Row 3: Compact Output Level + Meter + CPU/Latency Telemetry */}
+      <div className="fx-strip-mix">
+        <div className="fx-strip-vol">
+          <Knob
+            label="Vol"
+            min={-60}
+            max={12}
+            value={volumeDraft}
+            onChange={changeVolume}
+            step="0.5"
+            decimals={1}
+            unit="dB"
+            className="fx-volume-knob"
+          />
+          <span className="fx-strip-vol-readout">
+            {volumeDraft.toFixed(1)}<i>dB</i>
+          </span>
         </div>
-        <Knob
-          label="Vol"
-          min={-60}
-          max={12}
-          value={volumeDraft}
-          onChange={changeVolume}
-          step="0.5"
-          decimals={1}
-          unit="dB"
-          className="fx-volume-knob"
-        />
-        <label
-          className={`fx-midi-toggle ${mutedDraft ? "is-on" : ""}`}
-          title="Hard mute: the chain is excluded from both the monitor and the capture"
-        >
-          <input type="checkbox" checked={mutedDraft} onChange={(e) => toggleMute(e.target.checked)} />
-          <span className="fx-midi-toggle-box" aria-hidden="true" />
-          Mute
-        </label>
-        <label
-          className={`fx-midi-toggle fx-solo-toggle ${soloDraft ? "is-on" : ""}`}
-          title="Solo for monitoring: the monitor mix becomes only the soloed chains and the dry input is muted. The capture is unchanged."
-        >
-          <input type="checkbox" checked={soloDraft} onChange={(e) => toggleSolo(e.target.checked)} />
-          <span className="fx-midi-toggle-box" aria-hidden="true" />
-          Solo
-        </label>
-        <label
-          className={`fx-midi-toggle fx-monmute-toggle ${monitorMutedDraft ? "is-on" : ""}`}
-          title="Monitor mute: this chain is silenced in the monitor only. The capture is unchanged."
-        >
-          <input type="checkbox" checked={monitorMutedDraft} onChange={(e) => toggleMonitorMute(e.target.checked)} />
-          <span className="fx-midi-toggle-box" aria-hidden="true" />
-          Mon
-        </label>
+
         <div className="fx-chain-meter">
           <LevelMeter level={levels?.level ?? 0} peak={levels?.peak ?? 0} />
         </div>
-      </div>
 
-      <div className="fx-chain-cost" aria-label="Chain processing cost">
-        {hasActivePlugins ? (
-          <>
-            <span
-              className="fx-chain-cost-item"
-              title="This chain's own processing time as a share of the audio block budget, smoothed"
-            >
-              <span className="fx-chain-cost-label">CPU</span>
-              <span className="fx-chain-cost-value">
+        <div className="fx-strip-telemetry" aria-label="Chain processing cost">
+          {hasActivePlugins ? (
+            <>
+              <span title="Chain CPU share">
                 {Number.isFinite(cpuFraction) ? `${Math.round(cpuFraction * 100)}%` : "—"}
               </span>
-            </span>
-            <span
-              className="fx-chain-cost-item"
-              title={`Reported latency: ${Number.isFinite(latencySamples) ? latencySamples : 0} sample${
-                latencySamples === 1 ? "" : "s"
-              }`}
-            >
-              <span className="fx-chain-cost-label">Latency</span>
-              <span className="fx-chain-cost-value">
-                {Number.isFinite(latencyMs) ? `${latencyMs.toFixed(latencyMs >= 10 ? 1 : 2)} ms` : "—"}
+              <span className="fx-strip-telemetry-sep" aria-hidden="true">·</span>
+              <span title={`Latency: ${Number.isFinite(latencySamples) ? latencySamples : 0} samples`}>
+                {Number.isFinite(latencyMs) ? `${latencyMs.toFixed(latencyMs >= 10 ? 1 : 2)}ms` : "—"}
               </span>
-            </span>
-          </>
-        ) : (
-          <span className="fx-chain-cost-idle" title="No active plugins — nothing is processed">—</span>
-        )}
+            </>
+          ) : (
+            <span className="fx-chain-cost-idle" title={pluginLabel}>{pluginLabel}</span>
+          )}
+        </div>
       </div>
 
-      <p className="fx-chain-subtitle">
-        {inputLabel} · {midiLabel} ·{" "}
-        {[
-          mutedDraft ? "muted" : null,
-          soloDraft ? "solo" : null,
-          monitorMutedDraft ? "mon-muted" : null,
-          !mutedDraft && !soloDraft && !monitorMutedDraft ? pluginLabel : null,
-        ].filter(Boolean).join(" · ")}
-      </p>
-
-      {slots.length === 0 && pending === 0 ? (
-        <p className="fx-chain-empty">
-          No plugins yet. Use <strong>Add</strong> to pick a .vst3, or
-          {" "}<strong>Scan VST3 folder</strong> and add one from Available plugins.
-        </p>
-      ) : slots.length === 0 ? (
-        <p className="fx-chain-empty">
-          Restoring {pending} plugin{pending === 1 ? "" : "s"}…
-        </p>
-      ) : (
-        <ol className="fx-chain-slots">
-          {slots.map((slot, index) => (
-            <ChainSlotRow
-              key={`${chain}-${slot.path || slot.name || "slot"}-${index}`}
-              chain={chain}
-              slot={slot}
-              index={index}
-              openEditors={openEditors}
-              onBypassToggle={onBypassToggle}
-              onRemove={onRemove}
-              onOpenEditor={onOpenEditor}
-              onCloseEditor={onCloseEditor}
-              onMove={onMove}
-            />
-          ))}
-        </ol>
-      )}
+      {/* Row 4: Plugin signal chain slots */}
+      <div className="fx-strip-slots-wrap">
+        {slots.length === 0 && pending === 0 ? (
+          <p className="fx-chain-empty">
+            No plugins — click <strong>+ Plugin</strong> or pick from Available below.
+          </p>
+        ) : slots.length === 0 ? (
+          <p className="fx-chain-empty">
+            Restoring {pending} plugin{pending === 1 ? "" : "s"}…
+          </p>
+        ) : (
+          <ol className="fx-chain-slots">
+            {slots.map((slot, index) => (
+              <ChainSlotRow
+                key={`${chain}-${slot.path || slot.name || "slot"}-${index}`}
+                chain={chain}
+                slot={slot}
+                index={index}
+                openEditors={openEditors}
+                onBypassToggle={onBypassToggle}
+                onRemove={onRemove}
+                onOpenEditor={onOpenEditor}
+                onCloseEditor={onCloseEditor}
+                onMove={onMove}
+              />
+            ))}
+          </ol>
+        )}
+      </div>
 
       {available.length > 0 ? (
         <div className="fx-available">
@@ -720,7 +723,7 @@ function ChainPanel({
   );
 }
 
-export function PluginChain({ chainState, inputChannels, chainLevels, availablePlugins, defaultFolder, scanState }) {
+export function PluginChain({ chainState, inputChannels, chainLevels, availablePlugins, defaultFolder, scanState, collapsed = false, onToggleCollapse }) {
   // The backend pushes a single snapshot. The shape is:
   //   {
   //     folder: "C:\\Program Files\\Common Files\\VST3",
@@ -796,11 +799,23 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
   const handleRemoveChain = (chain) => emit(FRONTEND_EVENTS.removeChain, { chain });
 
   return (
-    <section className="fx-chain">
+    <section className={`fx-chain ${collapsed ? "is-collapsed" : ""}`}>
       <header className="section-header">
         <div className="section-title">
+          {onToggleCollapse ? (
+            <button
+              type="button"
+              className="fx-collapse-toggle"
+              aria-expanded={!collapsed}
+              title={collapsed ? "Expand FX chains" : "Collapse FX chains"}
+              onClick={onToggleCollapse}
+            >
+              {collapsed ? "▸" : "▾"}
+            </button>
+          ) : null}
           <span className="section-index" aria-hidden="true">03</span>
           <h2>FX chains</h2>
+          <span className="section-count" title="Number of chains">{chains.length}</span>
           <p
             className={`fx-chain-folder ${scanning ? "is-scanning" : ""}`}
             title={scanning ? scanState?.folder || defaultFolder || "" : defaultFolder || ""}
@@ -832,49 +847,45 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
       </header>
 
       <p className="fx-chain-help">
-        Chains run in parallel: each one processes only its selected input channels (and the MIDI
-        channels it listens to) and its output is mixed over the dry signal with its own volume.
-        The Record toggle decides which chains are baked into take and loop captures — leave a
-        synth chain out of a guitar take, or record a chain with no audio input for a pure MIDI
-        instrument. Chains never hear each other: a guitar amp sim only ever sees your guitar.
+        Parallel chains — each processes its selected inputs and MIDI independently; toggle Record per chain to include it in captures.
       </p>
 
       {chains.length === 0 ? (
         <p className="fx-chain-empty">No chains yet. Use <strong>Add chain</strong> to process your signal.</p>
       ) : (
         <div className="fx-chain-panels">
-          {chains.map((chain) => (
-            <ChainPanel
-              key={chain.id}
-              chain={chain.id}
-              name={chain.name}
-              inputs={Array.isArray(chain.inputs) ? chain.inputs : [0, 1]}
-              wantsMidi={chain.wantsMidi !== false}
-              recordOnCapture={chain.recordOnCapture !== false}
-              volume={Number.isFinite(Number(chain.volume)) ? Number(chain.volume) : 0}
-              muted={Boolean(chain.muted)}
-              monitorSolo={Boolean(chain.monitorSolo)}
-              monitorMuted={Boolean(chain.monitorMuted)}
-              midiChannels={Array.isArray(chain.midiChannels) ? chain.midiChannels : ALL_MIDI_CHANNELS}
-              slots={Array.isArray(chain.slots) ? chain.slots : []}
-              pending={Number(chain.pending) || 0}
-              available={available}
-              openEditors={openEditors}
-              scanning={scanning}
-              inputChannels={inputChannels}
-              levels={levels.find((l) => l && l.chain === chain.id)}
-              onPickFile={makeAddHandlers(chain.id).onPickFile}
-              onAdd={makeAddHandlers(chain.id).onAdd}
-              onBypassToggle={makeBypassHandler(chain.id)}
-              onRemove={makeRemoveHandler(chain.id)}
-              onOpenEditor={makeOpenEditorHandler(chain.id)}
-              onCloseEditor={makeCloseEditorHandler(chain.id)}
-              onMove={makeMoveHandler(chain.id)(Array.isArray(chain.slots) ? chain.slots : [])}
-              onRemoveChain={() => handleRemoveChain(chain.id)}
-              presets={Array.isArray(chainState?.chainPresets) ? chainState.chainPresets : []}
-              restoring={Boolean(chainState?.restoring)}
-            />
-          ))}
+              {chains.map((chain) => (
+                <ChainPanel
+                  key={chain.id}
+                  chain={chain.id}
+                  name={chain.name}
+                  inputs={Array.isArray(chain.inputs) ? chain.inputs : [0, 1]}
+                  wantsMidi={chain.wantsMidi !== false}
+                  recordOnCapture={chain.recordOnCapture !== false}
+                  volume={Number.isFinite(Number(chain.volume)) ? Number(chain.volume) : 0}
+                  muted={Boolean(chain.muted)}
+                  monitorSolo={Boolean(chain.monitorSolo)}
+                  monitorMuted={Boolean(chain.monitorMuted)}
+                  midiChannels={Array.isArray(chain.midiChannels) ? chain.midiChannels : ALL_MIDI_CHANNELS}
+                  slots={Array.isArray(chain.slots) ? chain.slots : []}
+                  pending={Number(chain.pending) || 0}
+                  available={available}
+                  openEditors={openEditors}
+                  scanning={scanning}
+                  inputChannels={inputChannels}
+                  levels={levels.find((l) => l && l.chain === chain.id)}
+                  onPickFile={makeAddHandlers(chain.id).onPickFile}
+                  onAdd={makeAddHandlers(chain.id).onAdd}
+                  onBypassToggle={makeBypassHandler(chain.id)}
+                  onRemove={makeRemoveHandler(chain.id)}
+                  onOpenEditor={makeOpenEditorHandler(chain.id)}
+                  onCloseEditor={makeCloseEditorHandler(chain.id)}
+                  onMove={makeMoveHandler(chain.id)(Array.isArray(chain.slots) ? chain.slots : [])}
+                  onRemoveChain={() => handleRemoveChain(chain.id)}
+                  presets={Array.isArray(chainState?.chainPresets) ? chainState.chainPresets : []}
+                  restoring={Boolean(chainState?.restoring)}
+                />
+              ))}
         </div>
       )}
     </section>

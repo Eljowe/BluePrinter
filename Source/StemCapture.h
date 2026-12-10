@@ -16,10 +16,14 @@
 //
 // Threading: arm() / finalise() / clear() / release() run on the message
 // thread and own all allocation. writeStem() runs on the audio thread and
-// only copies into the preallocated buffers — no locks, no allocation. The
-// caller must disarm the capture before clear()/release() (the processor
-// calls finalise() first, which sets `armed` false). Buffers are kept for
-// reuse across captures; the destructor frees them after audio has stopped.
+// only copies into the preallocated buffers: it takes stemLock with
+// tryEnter(), so it never blocks behind a concurrent arm()/clear()/release()
+// and can never race a reallocation of `stems` or a reset of `capacity` —
+// a block that loses the race is simply dropped (the capture is disarming
+// anyway). The caller must disarm the capture before clear()/release()
+// (the processor calls finalise() first, which sets `armed` false).
+// Buffers are kept for reuse across captures; the destructor frees them
+// after audio has stopped.
 //
 // Verified by Tests/test_StemCapture.cpp.
 class StemCapture
@@ -74,9 +78,11 @@ public:
                     int sourceOffset = 0);
 
 private:
+    juce::CriticalSection stemLock;
+
     juce::String source;
-    std::vector<Stem> stems;
+    std::vector<Stem> stems;          // Guarded by stemLock.
     std::atomic<bool>    armed  { false };
     std::atomic<int64_t> length { 0 };
-    int64_t capacity = 0;
+    int64_t capacity = 0;             // Guarded by stemLock.
 };

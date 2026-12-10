@@ -10,8 +10,9 @@
 // Auditions an extracted melody (ticket 0054). A preallocated sine + ADSR
 // renders the note events; the message thread swaps the note list in and
 // starts/stops playback, the audio thread renders additively into the output.
-// Monitor-only: the caller decides where in processBlock it is mixed, and no
-// allocation or lock happens in render().
+// Monitor-only: the caller decides where in processBlock it is mixed. No
+// allocation happens in render(); it try-enters notesLock to refresh its
+// snapshot and reuses the previous snapshot when the message thread holds it.
 class MelodyPlayer
 {
 public:
@@ -23,6 +24,10 @@ public:
     // only while stopped (the processor stops playback first).
     void setNotes (Notes newNotes);
     void clearNotes();
+    // Message thread. Releases the retained previous note list early; it is
+    // otherwise kept until the next setNotes()/clearNotes(). Safe at any time:
+    // the audio thread keeps its own strong reference in render().
+    void collectRetired();
 
     void start (int64_t fromSample = 0);
     void stop();
@@ -41,6 +46,13 @@ public:
 
 private:
     std::shared_ptr<const Notes> notes;
+    juce::CriticalSection notesLock;
+    // Audio-thread-owned snapshot, refreshed under notesLock.tryEnter() in
+    // render(); written only by the audio thread.
+    std::shared_ptr<const Notes> audioNotes;
+    // Message-thread-only history so the audio thread never releases the last
+    // reference; trimmed to a small bound in setNotes/clearNotes.
+    std::vector<std::shared_ptr<const Notes>> retiredNotes;
     std::atomic<bool>    playing  { false };
     std::atomic<int64_t> position { 0 };
     std::atomic<int64_t> length   { 0 };

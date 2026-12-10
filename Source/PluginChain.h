@@ -455,8 +455,10 @@ private:
 
     std::vector<PendingSlot> pendingSlots;
     juce::AudioPluginFormatManager formatManager;
-    double currentSampleRate = 44100.0;
-    int    currentBlockSize  = 512;
+    // Written by prepareToPlay (message thread) and read by
+    // addPluginAsync's background createInstance, so atomic.
+    std::atomic<double> currentSampleRate { 44100.0 };
+    std::atomic<int>    currentBlockSize  { 512 };
     std::atomic<bool> wantsMidi { true };
 
     // Stable id + display name (message-thread only), input channel

@@ -398,8 +398,8 @@ export function Looper({ transport, onOverdubChange, onLoopLevelChange, onOverdu
     <section className={`looper ${isRecording ? "is-recording" : ""} ${playing ? "is-playing" : ""} ${preRoll ? "is-counting-in" : ""}`}>
       <div className="looper-header">
         <div>
-          <h2>Capture a loop. Play over it.</h2>
-          <p>Records whatever the chains make — synth, guitar, FX — so the loop sounds exactly like what you heard.</p>
+          <h2>Looper</h2>
+          <p>Captures the active mix (dry + record-enabled chains).</p>
           {transport?.looperSourceName ? (
             <p
               className="looper-source"
@@ -513,69 +513,74 @@ export function Looper({ transport, onOverdubChange, onLoopLevelChange, onOverdu
 
       <div className="looper-controls">
         <div className="looper-primary-controls">
-          <button
-            type="button"
-            className={`looper-record-button ${isRecording ? "is-active" : ""}`}
-            onClick={() => setRecording(!isRecording)}
-            title={isRecording ? "Stop loop recording" : "Record loop"}
-            aria-pressed={isRecording}
-            aria-label={isRecording ? "Stop loop recording" : "Record loop"}
-          >
-            <span className="looper-record-dot" aria-hidden="true" />
-          </button>
-          <div className="looper-meter" aria-hidden={!isRecording}>
-            <LevelMeter
-              label="Input level"
-              level={transport?.inputLevel ?? 0}
-              peak={transport?.inputPeak ?? 0}
-              clipped={Boolean(transport?.inputClipped)}
-              onResetClip={onResetClip ? () => onResetClip("input") : undefined}
-            />
-          </div>
-          <button type="button" className="btn btn-primary btn-sm" disabled={!hasLoop} onClick={() => setPlaying(!playing)}>
-            {playing ? <IconStop size={13} /> : <IconPlay size={13} />} {playing ? "Stop loop" : "Play loop"}
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={!hasLoop && !isRecording}
-            onClick={() => emit(FRONTEND_EVENTS.clearLoop)}
-            title="Delete the loop without saving"
-          >
-            <IconTrash size={13} /> Discard
-          </button>
-          <button type="button" className="btn btn-ghost btn-sm" disabled={!hasLoop} onClick={() => emit(FRONTEND_EVENTS.saveLoop)}>
-            <IconSave size={13} /> Save to library
-          </button>
-          {transport?.stemsAvailable && transport?.stemSource === "loop" ? (
+          <div className="looper-action-group looper-action-group--left">
             <button
               type="button"
-              className="btn btn-ghost btn-sm"
-              disabled={isRecording}
-              onClick={() => emit(FRONTEND_EVENTS.exportStems, { source: "loop" })}
-              title="Export one file per chain (plus the dry input) — the stems sum back to the captured loop"
+              className={`looper-record-button ${isRecording ? "is-active" : ""}`}
+              onClick={() => setRecording(!isRecording)}
+              title={isRecording ? "Stop loop recording" : "Record loop"}
+              aria-pressed={isRecording}
+              aria-label={isRecording ? "Stop loop recording" : "Record loop"}
             >
-              Export stems
+              <span className="looper-record-dot" aria-hidden="true" />
             </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={!transport?.loopUndoAvailable || isRecording || playing}
-            onClick={() => emit(FRONTEND_EVENTS.loopUndo)}
-            title="Undo the last overdub layer (Ctrl+Z on the Loop tab)"
-          >
-            Undo
-          </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-sm"
-            disabled={!transport?.loopRedoAvailable || isRecording || playing}
-            onClick={() => emit(FRONTEND_EVENTS.loopRedo)}
-            title="Redo the last undone layer (Ctrl+Shift+Z on the Loop tab)"
-          >
-            Redo
-          </button>
+            <div className="looper-meter" aria-hidden={!isRecording}>
+              <LevelMeter
+                label="Input level"
+                level={transport?.inputLevel ?? 0}
+                peak={transport?.inputPeak ?? 0}
+                clipped={Boolean(transport?.inputClipped)}
+                onResetClip={onResetClip ? () => onResetClip("input") : undefined}
+              />
+            </div>
+            <button type="button" className="btn btn-primary btn-sm" disabled={!hasLoop} onClick={() => setPlaying(!playing)}>
+              {playing ? <IconStop size={13} /> : <IconPlay size={13} />} {playing ? "Stop loop" : "Play loop"}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!transport?.loopUndoAvailable || isRecording || playing}
+              onClick={() => emit(FRONTEND_EVENTS.loopUndo)}
+              title="Undo the last overdub layer (Ctrl+Z on the Loop tab)"
+            >
+              Undo
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!transport?.loopRedoAvailable || isRecording || playing}
+              onClick={() => emit(FRONTEND_EVENTS.loopRedo)}
+              title="Redo the last undone layer (Ctrl+Shift+Z on the Loop tab)"
+            >
+              Redo
+            </button>
+          </div>
+
+          <div className="looper-action-group looper-action-group--right">
+            {transport?.stemsAvailable && transport?.stemSource === "loop" ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={isRecording}
+                onClick={() => emit(FRONTEND_EVENTS.exportStems, { source: "loop" })}
+                title="Export one file per chain (plus the dry input) — the stems sum back to the captured loop"
+              >
+                Export stems
+              </button>
+            ) : null}
+            <button type="button" className="btn btn-sm" disabled={!hasLoop} onClick={() => emit(FRONTEND_EVENTS.saveLoop)}>
+              <IconSave size={13} /> Save to library
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm btn-danger"
+              disabled={!hasLoop && !isRecording}
+              onClick={() => emit(FRONTEND_EVENTS.clearLoop)}
+              title="Delete the loop without saving"
+            >
+              <IconTrash size={13} /> Discard
+            </button>
+          </div>
         </div>
 
         <div className="looper-settings">

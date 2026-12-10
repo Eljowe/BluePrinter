@@ -3,28 +3,38 @@ import { emit, FRONTEND_EVENTS } from "../bridge";
 import { buildChordCatalog } from "../chords";
 import { rootName, rootNames } from "../utils";
 import {
+  MAX_TAKES,
   SECTION_BARS,
   SECTION_PRESETS,
+  SONG_LIMITS,
   SONG_TEMPLATES,
-  addSection,
   barSamples,
+  canAddSongSection,
+  canSetSectionBars,
   chartText,
+  chordAtBar,
   chordTemplates,
   clearChordAtBar,
   createSong,
+  duplicateSection,
   formatSongDuration,
+  insertSectionFromPreset,
   moveSection,
+  nextChordAfter,
+  normaliseSong,
   rehearsalAt,
   rehearsalStartSample,
-  removeSection,
   sectionStartBar,
   sectionTone,
   setChordAtBar,
   setSectionBars,
-  snippetBarsAtSongTempo,
-  snippetIdsInOrder,
+  songLinkOptions,
+  songPlaybackAt,
+  songTakeCoverage,
   songDurationSeconds,
   suggestChords,
+  takeDurationSeconds,
+  takeLabel,
   totalBars,
   updateSection,
 } from "../songModel";
@@ -35,6 +45,8 @@ const NAME_DEBOUNCE_MS = 400;
 // switches to Take/Loop, and the run keeps going, so the absolute metronome
 // sample a run began at is kept in sessionStorage and restored on remount.
 const PRACTICE_START_KEY = "bp:practiceStart";
+// The Add section menu offers the named plans plus a blank 8-bar section.
+const SECTION_PRESET_OPTIONS = [...SECTION_PRESETS, { id: "blank", name: "Blank", bars: 8 }];
 
 function readStoredPracticeStart() {
   try {
@@ -64,23 +76,66 @@ function isControl(element) {
     && element.closest("button, a, [role='button'], [role='tab'], [role='switch'], [role='slider']"));
 }
 
+// Created date shown in the import picker (0068 P0). An invalid date is
+// dropped rather than rendered as "Invalid Date".
+function snippetDateLabel(snippet) {
+  const ms = Date.parse(String(snippet?.createdAt ?? ""));
+  return Number.isFinite(ms) ? new Date(ms).toLocaleDateString() : "";
+}
+
+function takeDateLabel(take) {
+  const ms = Date.parse(String(take?.createdAt ?? ""));
+  return Number.isFinite(ms) ? new Date(ms).toLocaleString() : "";
+}
+
 function keyLabel(song) {
   return song ? `${rootName(song.keyRoot, song.keyScale)} ${song.keyScale}` : "";
 }
 
-// Song builder (0065): a planner, not a timeline. Sections, chords, one
-// linked recording per section, and the capture attach flow. All document
-// edits are emitted through frontendSaveSong; the backend echo in the
-// snippets payload reconciles the props.
+// The one live "now" readout: playback, rehearsal and in-tab recording all
+// pass the same shape here, so the player sees the section, bar, current and
+// next chord and the lyrics in one place.
+function NowReadout({ now }) {
+  if (!now?.section) return null;
+  const countin = now.phase === "countin";
+  return (
+    <div className={`song-now is-${now.mode}`} role="group" aria-label="Current song position">
+      <div className="song-now-where">
+        <span className="song-now-section">{now.section.name}</span>
+        <span className="song-now-bar">
+          bar {now.barInSection + 1} / {now.section.bars}
+          {countin ? ` · count-in · beat ${now.countInBeat} / ${now.beatsInBar}` : ""}
+        </span>
+      </div>
+      <div className="song-now-chord">
+        <span className="song-now-label">Now</span>
+        <strong>{now.chord ? now.chord.symbol : "—"}</strong>
+        {now.chord?.name ? <span className="song-now-chord-name">{now.chord.name}</span> : null}
+      </div>
+      <div className="song-now-next">
+        <span className="song-now-label">Next</span>
+        <span>{now.nextChord ? now.nextChord.symbol : "—"}</span>
+        {now.nextChord && now.nextChord.sectionIndex !== now.sectionIndex ? (
+          <span className="song-now-chord-name">{now.nextChord.sectionName}</span>
+        ) : null}
+      </div>
+      {now.section.lyrics ? <div className="song-now-lyrics">{now.section.lyrics}</div> : null}
+    </div>
+  );
+}
+
+// Song builder (0065) + song project (0068): a planner that owns its takes.
+// Document edits are emitted through frontendSaveSong and mirrored into App's
+// `songs` state immediately (onSongChange), so a save built by the next click
+// composes with the last edit instead of reverting it. Takes and activeTakeId
+// stay backend-owned; App's optimistic merge keeps them from the current state.
 export function Song({
   songs = [],
   snippets = [],
   transport = {},
   activeSongId = null,
   onActiveSongChange,
-  onSwitchTab,
-  pendingCapture = null,
-  onPendingCaptureChange,
+  onSongChange,
 }) {
   const song = songs.find((entry) => entry.id === activeSongId) ?? songs[0] ?? null;
   const snippetMap = useMemo(
@@ -94,36 +149,68 @@ export function Song({
   const [ideaDraft, setIdeaDraft] = useState("");
   const [lyricsDraft, setLyricsDraft] = useState("");
   const [templateOpen, setTemplateOpen] = useState(false);
-  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [addOpen, setAddOpen] = useState(false);
+  const [fillOpen, setFillOpen] = useState(false);
   const [chordPicker, setChordPicker] = useState(null); // { sectionId, bar }
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkQuery, setLinkQuery] = useState("");
-  const [pendingAttach, setPendingAttach] = useState(null);
   const [deleteConfirm, setDeleteConfirm] = useState(false);
-  const [setlistName, setSetlistName] = useState("");
+  const [deleteSectionConfirm, setDeleteSectionConfirm] = useState(null);
+  const [deleteTakeConfirm, setDeleteTakeConfirm] = useState(null);
   const [copied, setCopied] = useState(false);
+  const [savePulse, setSavePulse] = useState(false);
+  const [dismissedError, setDismissedError] = useState("");
 
   const songRef = useRef(song);
   songRef.current = song;
+  const songsRef = useRef(songs);
+  songsRef.current = songs;
+  const transportRef = useRef(transport);
+  transportRef.current = transport;
+  const onSongChangeRef = useRef(onSongChange);
+  onSongChangeRef.current = onSongChange;
+  // The latest document we have emitted optimistically. Every save also calls
+  // App's onSongChange, so the next render's `song` object already contains
+  // it: the bridge only has to survive until that render. Clearing it on any
+  // new prop object identity means a later backend change in the echo (a
+  // section deleted, a take added/removed) can never be overwritten by a stale
+  // pending document on the next save.
+  const pendingSongRef = useRef(null);
+  const lastSongPropRef = useRef(null);
+  if (lastSongPropRef.current !== song) {
+    lastSongPropRef.current = song;
+    pendingSongRef.current = null;
+  }
+
   const nameTimer = useRef(null);
-  const nameDraftRef = useRef(song?.name ?? "");
+  const savePulseTimer = useRef(null);
+  const nameDraftRef = useRef({ songId: song?.id ?? null, value: song?.name ?? "" });
+  const draftsRef = useRef({ songId: null, sectionId: null, name: "", idea: "", lyrics: "" });
 
   const section = song?.sections.find((entry) => entry.id === selectedSectionId)
     ?? song?.sections[0]
     ?? null;
   const sectionId = section?.id ?? null;
-
-  const capturing = Boolean(transport.recording || transport.preRollActive
+  const selectedIndex = song
+    ? Math.max(0, song.sections.findIndex((entry) => entry.id === sectionId))
+    : 0;
+  const songCapture = transport.songCapture ?? null;
+  const capturePhase = songCapture?.phase ?? "idle";
+  const captureBar = Number(songCapture?.bar ?? 0);
+  const captureSong = songCapture?.active
+    ? songs.find((entry) => entry.id === songCapture.songId) ?? null
+    : null;
+  const captureSection = captureSong?.sections.find((entry) => entry.id === songCapture.sectionId)
+    ?? null;
+  const songCaptureHere = Boolean(songCapture?.active && songCapture.songId === song?.id);
+  const capturing = Boolean(songCapture?.active
+    || transport.recording || transport.preRollActive
     || transport.looperRecording || transport.looperPreRoll);
-  const playingId = Number(transport.playingSnippetId ?? -1);
-  const melodyPlayingId = Number(transport.melodyPlayingId ?? -1);
-  const melodyPlayingSource = String(transport.melodyPlayingSource ?? "");
-  const libraryFolder = String(transport.libraryFolder ?? "");
+  const songCoverage = songTakeCoverage(song);
+  const hasTakes = songCoverage.withTakes > 0;
+  const clickOn = transport.metronomeEnabled !== false;
+  const countInBeats = Math.max(0, Number(transport.countInBeats ?? 0));
 
-  // Song rehearsal (0066): a click-only transport over this plan. The
-  // backend advances metronomePosition (published as practicePosition) and
-  // sounds the click; the bar math here uses the song's own tempo/meter and
-  // the session rate so the readout follows the click.
   const practiceRunning = Boolean(transport.practiceRunning);
   const practicePosition = Number(transport.practicePosition ?? 0);
   const barLength = barSamples(
@@ -131,12 +218,14 @@ export function Song({
     { numerator: song?.numerator, denominator: song?.denominator },
     Number(transport.recordingSampleRate ?? 0),
   );
+  const sectionSeconds = barLength > 0 && Number(transport.recordingSampleRate) > 0
+    ? (barLength * Number(section?.bars ?? 0)) / Number(transport.recordingSampleRate)
+    : 0;
+  const sectionTooLong = sectionSeconds > 120;
+
   // One full bar of lead-in when the take count-in is on, so the song starts
   // on the next downbeat and the meter accents stay aligned.
-  const leadInSamples = Number(transport.countInBeats ?? 0) > 0 ? barLength : 0;
-  // The absolute metronome position the run began at (the section's first
-  // bar, which is also the lead-in bar). `rehearsalAt` maps the position
-  // relative to this, so a later-section start is never read as bar 0.
+  const leadInSamples = countInBeats > 0 ? barLength : 0;
   const [practiceStart, setPracticeStart] = useState(readStoredPracticeStart);
   const rehearsal = useMemo(
     () => (song
@@ -149,98 +238,258 @@ export function Song({
     [song, practicePosition, practiceStart, leadInSamples, barLength],
   );
   const canRehearse = Boolean(song && song.sections.length > 0 && barLength > 0 && !capturing);
-  const selectedIndex = song
-    ? Math.max(0, song.sections.findIndex((entry) => entry.id === sectionId))
-    : 0;
-  const practiceSection = practiceRunning && song
-    ? song.sections[rehearsal.sectionIndex] ?? null
-    : null;
 
-  const startRehearsal = (sectionIndex) => {
-    if (!song || !canRehearse) return;
-    // The backend starts the click at the section's first bar; that bar is
-    // the one-bar count-in, so the song starts on the next downbeat.
-    const start = rehearsalStartSample(song, sectionIndex, barLength);
-    setPracticeStart(start);
-    storePracticeStart(start);
-    emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: true, startSample: start });
+  // The single live position used by playback, rehearsal and capture. The
+  // playback branch reuses the rehearsal bar math with no lead-in; a section
+  // loop wraps inside the playing section, and the next chord looks into the
+  // following sections.
+  const now = useMemo(() => {
+    if (!song) return null;
+    const bars = Math.max(1, totalBars(song));
+    const beatsInBar = Math.max(1, Number(song.numerator) || 4);
+
+    if (songCapture?.active && songCapture.songId === song.id) {
+      const index = song.sections.findIndex((entry) => entry.id === songCapture.sectionId);
+      const captured = index >= 0 ? song.sections[index] : null;
+      if (!captured) return null;
+      const countin = capturePhase === "countin";
+      const bar = countin
+        ? 0
+        : Math.min((captured.bars || 1) - 1, Math.max(0, captureBar));
+      const firstBar = sectionStartBar(song, index);
+      return {
+        mode: "capture",
+        phase: countin ? "countin" : "recording",
+        section: captured,
+        sectionIndex: index,
+        barInSection: bar,
+        barInSong: firstBar + bar,
+        chord: chordAtBar(captured, bar),
+        nextChord: nextChordAfter(song, index, bar),
+        countInBeat: Math.max(1, Number(songCapture.countInBeat ?? 1)),
+        beatsInBar,
+        barFraction: 0,
+        progress: Math.min(1, (firstBar + bar) / bars),
+      };
+    }
+
+    if (practiceRunning && rehearsal.phase !== "idle") {
+      const index = Math.max(0, Math.min(song.sections.length - 1, rehearsal.sectionIndex));
+      const current = song.sections[index];
+      const countin = rehearsal.phase === "countin";
+      const bar = countin ? 0 : Math.max(0, rehearsal.barInSection);
+      const barFraction = !countin && rehearsal.phase === "playing" && barLength > 0
+        ? ((Math.max(0, practicePosition - practiceStart - leadInSamples) / barLength) % 1)
+        : 0;
+      return {
+        mode: "practice",
+        phase: rehearsal.phase,
+        section: current,
+        sectionIndex: index,
+        barInSection: bar,
+        barInSong: rehearsal.barInSong,
+        chord: countin ? chordAtBar(current, 0) : rehearsal.chord,
+        nextChord: nextChordAfter(song, index, bar),
+        countInBeat: Math.max(1, Number(rehearsal.countInBeat ?? 1)),
+        beatsInBar,
+        barFraction,
+        progress: Math.min(1, (rehearsal.barInSong + barFraction) / bars),
+      };
+    }
+
+    if (transport.songPlaying) {
+      const at = songPlaybackAt(song, transport.songPosition, {
+        barSamples: barLength,
+        loopSection: transport.songLoopSection,
+      });
+      if (at.phase === "idle") return null;
+      const index = Math.max(0, Math.min(song.sections.length - 1,
+        Number.isFinite(Number(at.sectionIndex)) ? Number(at.sectionIndex) : 0));
+      const current = song.sections[index];
+      return {
+        mode: "playback",
+        // "done" arrives for one push before the backend's stop lands; keep
+        // naming the last bar instead of blanking the readout.
+        phase: at.phase === "done" ? "playing" : at.phase,
+        section: current,
+        sectionIndex: index,
+        barInSection: Math.max(0, Number(at.barInSection) || 0),
+        barInSong: Math.max(0, Number(at.barInSong) || 0),
+        chord: at.chord ?? chordAtBar(current, at.barInSection ?? 0),
+        nextChord: at.nextChord ?? nextChordAfter(song, index, at.barInSection ?? 0),
+        countInBeat: 1,
+        beatsInBar,
+        barFraction: Number(at.barFraction) || 0,
+        progress: at.phase === "done" ? 1 : Number(at.progress) || 0,
+      };
+    }
+
+    return null;
+  }, [song, songCapture, capturePhase, captureBar, practiceRunning, rehearsal,
+      practicePosition, practiceStart, leadInSamples, barLength,
+      transport.songPlaying, transport.songPosition, transport.songLoopSection]);
+
+  const currentSectionIndex = now ? now.sectionIndex : -1;
+  const currentChordBar = now ? (now.phase === "countin" ? 0 : now.barInSection) : -1;
+  const playheadPercent = now ? Math.round(Math.min(1, Math.max(0, now.progress)) * 100) : null;
+  const loopingThisSection = Boolean(transport.songPlaying && transport.songLoopSection);
+
+  // The backend mix and this readout belong to the song as it was when Play
+  // was pressed. Any plan change that invalidates that snapshot (switching or
+  // creating a song, section order/count/bars, tempo/meter) stops the running
+  // transports first. Text and chord edits deliberately leave playback alone.
+  const stopPlanPlayback = () => {
+    const current = transportRef.current;
+    if (current.songPlaying) emit(FRONTEND_EVENTS.stopSong);
+    if (current.practiceRunning) emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: false });
   };
 
-  const stopRehearsal = () => emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: false });
+  // --- Document saves -----------------------------------------------------
+
+  // Last emitted document for this song; edits compose from it so a click
+  // after a blur cannot rebuild a stale document.
+  const workingSong = () => {
+    const pending = pendingSongRef.current;
+    return pending && pending.id === song?.id ? pending : song;
+  };
 
   const emitSave = (next) => {
-    if (next) emit(FRONTEND_EVENTS.saveSong, { song: next });
+    if (!next) return;
+    const normalised = normaliseSong(next);
+    if (!normalised) return;
+    pendingSongRef.current = normalised;
+    onSongChangeRef.current?.(normalised);
+    emit(FRONTEND_EVENTS.saveSong, { song: normalised });
   };
 
-  // Commit the song-name draft now (debounce expiry, Enter, a song switch, or
-  // unmount when another recording tab is opened). Blur alone deliberately
-  // does not commit: a blur followed by a click elsewhere would emit a song
-  // built from the pre-click section list and clobber that click's edit.
+  // Commit a name draft against the song it was typed in, never the song that
+  // happens to be active now.
+  const commitName = (draft) => {
+    if (!draft?.songId) return;
+    const pending = pendingSongRef.current;
+    const target = pending && pending.id === draft.songId
+      ? pending
+      : songsRef.current.find((entry) => entry.id === draft.songId) ?? null;
+    const trimmed = String(draft.value ?? "").trim().slice(0, 80);
+    if (!target || !trimmed || trimmed === target.name) return;
+    emitSave({ ...target, name: trimmed });
+  };
+
   const flushNameDraft = () => {
     if (nameTimer.current) {
       clearTimeout(nameTimer.current);
       nameTimer.current = null;
     }
-    const latest = songRef.current;
-    const trimmed = String(nameDraftRef.current ?? "").trim().slice(0, 80);
-    if (!latest || !trimmed || trimmed === latest.name) return;
-    emitSave({ ...latest, name: trimmed });
+    commitName(nameDraftRef.current);
+  };
+
+  // Commit the section drafts against the section they were typed in. Used
+  // when the selection/song changes and on unmount, so text still inside a
+  // focused field (switching to Take/Loop blurs without a React blur event on
+  // some paths) is never lost. A draft is dropped when its section or song is
+  // gone rather than written somewhere else.
+  const commitDrafts = (drafts) => {
+    if (!drafts?.songId || !drafts?.sectionId) return;
+    const pending = pendingSongRef.current;
+    const targetSong = pending && pending.id === drafts.songId
+      ? pending
+      : songsRef.current.find((entry) => entry.id === drafts.songId) ?? null;
+    const targetSection = targetSong?.sections.find((entry) => entry.id === drafts.sectionId);
+    if (!targetSong || !targetSection) return;
+
+    let next = targetSong;
+    let changed = false;
+    const name = String(drafts.name ?? "").trim().slice(0, 40);
+    if (name && name !== targetSection.name) {
+      next = updateSection(next, targetSection.id, { name });
+      changed = true;
+    }
+    const idea = String(drafts.idea ?? "").trim().slice(0, 200);
+    if (idea !== targetSection.idea) {
+      next = updateSection(next, targetSection.id, { idea });
+      changed = true;
+    }
+    const lyrics = String(drafts.lyrics ?? "").trim().slice(0, 2000);
+    if (lyrics !== targetSection.lyrics) {
+      next = updateSection(next, targetSection.id, { lyrics });
+      changed = true;
+    }
+    if (changed) emitSave(next);
+  };
+
+  // Mirror the live drafts into the ref used by the change/unmount flushes.
+  draftsRef.current = {
+    ...draftsRef.current,
+    name: sectionNameDraft,
+    idea: ideaDraft,
+    lyrics: lyricsDraft,
   };
 
   // Keep the selection valid as songs/sections change (create, delete,
-  // reorder) without stealing a deliberate choice. A just-added section (or
-  // a just-created song) is remembered in `preferSectionRef` until the
-  // backend echo contains it, so the payload that predates the save can't
-  // reset the selection to the first section.
-  const preferSectionRef = useRef(null);
+  // reorder) without stealing a deliberate choice. The optimistic save means
+  // a just-added section is already in the props before the selection lands,
+  // so no "prefer" bookkeeping is needed.
   useEffect(() => {
     if (!song) {
       if (selectedSectionId !== null) setSelectedSectionId(null);
       return;
     }
-
-    const prefer = preferSectionRef.current;
-    if (prefer) {
-      if (prefer.songId !== song.id)
-        return; // waiting for the new song payload
-      if (!prefer.waitForSection || song.sections.some((entry) => entry.id === prefer.sectionId)) {
-        preferSectionRef.current = null;
-        const next = song.sections.some((entry) => entry.id === prefer.sectionId)
-          ? prefer.sectionId
-          : song.sections[0]?.id ?? null;
-        if (next !== selectedSectionId) setSelectedSectionId(next);
-        return;
-      }
-      return; // waiting for the new section payload
-    }
-
     if (!song.sections.some((entry) => entry.id === selectedSectionId))
       setSelectedSectionId(song.sections[0]?.id ?? null);
   }, [song, selectedSectionId]);
 
-  // Drafts follow the selected song/section.
+  // Follow the active song by id, committing a pending name to the song it
+  // belongs to first.
   useEffect(() => {
-    const name = song?.name ?? "";
-    setNameDraft(name);
-    nameDraftRef.current = name;
+    const previous = nameDraftRef.current;
+    if (previous.songId && previous.songId !== (song?.id ?? null)) {
+      clearTimeout(nameTimer.current);
+      nameTimer.current = null;
+      commitName(previous);
+    }
     clearTimeout(nameTimer.current);
     nameTimer.current = null;
+    const name = song?.name ?? "";
+    nameDraftRef.current = { songId: song?.id ?? null, value: name };
+    setNameDraft(name);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song?.id]);
 
+  // Flush drafts when the section or song changes, then load the new ones.
+  // The commit happens before the reset below, so the old values are written
+  // against their own section/song.
   useEffect(() => {
+    const previous = draftsRef.current;
+    if (previous.songId && previous.sectionId
+        && (previous.songId !== song?.id || previous.sectionId !== sectionId)) {
+      commitDrafts(previous);
+    }
+    draftsRef.current = {
+      songId: song?.id ?? null,
+      sectionId: sectionId ?? null,
+      name: section?.name ?? "",
+      idea: section?.idea ?? "",
+      lyrics: section?.lyrics ?? "",
+    };
     setSectionNameDraft(section?.name ?? "");
     setIdeaDraft(section?.idea ?? "");
     setLyricsDraft(section?.lyrics ?? "");
     setChordPicker(null);
-    setSuggestOpen(false);
+    setFillOpen(false);
     setLinkOpen(false);
     setLinkQuery("");
+    setDeleteSectionConfirm(null);
+    setDeleteTakeConfirm(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [song?.id, sectionId]);
 
-  // Flush a name edit still inside the debounce window when the Song tab
-  // unmounts (switching to Take/Loop) so the typed name is not lost.
+  // Never lose a focused draft or a debounced name when switching tabs.
   useEffect(() => () => {
-    if (nameTimer.current) flushNameDraft();
+    commitDrafts(draftsRef.current);
+    clearTimeout(nameTimer.current);
+    commitName(nameDraftRef.current);
+    window.clearTimeout(savePulseTimer.current);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Tempo sync, apply direction: once per active song id. The write-back
@@ -300,78 +549,14 @@ export function Song({
     if (matches) return undefined;
 
     const timer = setTimeout(() => {
-      const latest = songRef.current;
+      const latest = workingSong();
       if (!latest) return;
+      stopPlanPlayback();
       emitSave({ ...latest, bpm, numerator, denominator });
     }, 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [transport.bpm, transport.timeSignatureNumerator, transport.timeSignatureDenominator, song?.id]);
-
-  // Save & attach: the next snippets payload that contains an id we did not
-  // have before is the freshly saved loop/take. Attach the highest new id,
-  // record its estimated length at the song tempo, and give an autogenerated
-  // name the song/section label.
-  useEffect(() => {
-    if (!pendingAttach) return;
-
-    const previous = new Set(pendingAttach.previousIds);
-    const fresh = snippets.filter((snippet) => !previous.has(Number(snippet.id)));
-    if (fresh.length === 0) return;
-
-    const newId = fresh.reduce((highest, snippet) => Math.max(highest, Number(snippet.id)), -1);
-    const snippet = snippetMap.get(newId);
-    const targetSong = songs.find((entry) => entry.id === pendingAttach.songId);
-    const targetSection = targetSong?.sections.find((entry) => entry.id === pendingAttach.sectionId);
-
-    if (!targetSong || !targetSection) {
-      setPendingAttach(null);
-      return;
-    }
-
-    const recordedBars = snippetBarsAtSongTempo(snippet, targetSong) || targetSection.bars;
-    emitSave(updateSection(targetSong, targetSection.id, {
-      snippetId: newId,
-      recordedBpm: targetSong.bpm,
-      recordedBars,
-    }));
-
-    const snippetName = String(snippet?.name ?? "");
-    if (libraryFolder && snippet
-        && (snippetName.startsWith("Snippet ") || snippetName.startsWith("Loop "))) {
-      emit(FRONTEND_EVENTS.updateSnippet, {
-        id: newId,
-        name: `${targetSong.name} - ${targetSection.name}`,
-        comments: snippet.comments ?? "",
-      });
-    }
-
-    setPendingAttach(null);
-    onPendingCaptureChange?.(null);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [snippets, pendingAttach, libraryFolder]);
-
-  // A pending attach that never sees a new snippet is abandoned after 2 s.
-  useEffect(() => {
-    if (!pendingAttach) return undefined;
-    const timer = setTimeout(() => setPendingAttach(null), 2000);
-    return () => clearTimeout(timer);
-  }, [pendingAttach]);
-
-  // Escape closes any open picker (chord, link, suggest, template).
-  useEffect(() => {
-    if (!templateOpen && !suggestOpen && !chordPicker && !linkOpen) return undefined;
-    const onKeyDown = (event) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      setTemplateOpen(false);
-      setSuggestOpen(false);
-      setChordPicker(null);
-      setLinkOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [templateOpen, suggestOpen, chordPicker, linkOpen]);
 
   // The rehearsal stops itself at the end of the song: emit the stop exactly
   // once when the position crosses the last bar, never on every 30 Hz
@@ -387,93 +572,198 @@ export function Song({
     emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: false });
   }, [practiceRunning, rehearsal.phase]);
 
-  const applySongTempo = (target) => {
-    if (!target) return;
-    if (Math.abs(Number(transport.bpm ?? 120) - Number(target.bpm)) > 0.001)
-      emit(FRONTEND_EVENTS.setBpm, { bpm: target.bpm });
-    if (Number(transport.timeSignatureNumerator ?? 4) !== target.numerator
-        || Number(transport.timeSignatureDenominator ?? 4) !== target.denominator) {
-      emit(FRONTEND_EVENTS.setTimeSignature, {
-        numerator: target.numerator,
-        denominator: target.denominator,
-      });
-    }
+  // --- Actions ------------------------------------------------------------
+
+  const startRehearsal = (sectionIndex) => {
+    if (!song || !canRehearse) return;
+    // The backend starts the click at the section's first bar; that bar is
+    // the one-bar count-in, so the song starts on the next downbeat.
+    const start = rehearsalStartSample(song, sectionIndex, barLength);
+    setPracticeStart(start);
+    storePracticeStart(start);
+    emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: true, startSample: start });
   };
 
-  const recordSection = (targetSection, mode) => {
-    if (!song || !targetSection || capturing) return;
-    applySongTempo(song);
+  const stopRehearsal = () => emit(FRONTEND_EVENTS.setPracticeRunning, { enabled: false });
 
-    if (mode === "loop") {
-      // A section capture is always fresh. Overdub would layer onto an
-      // existing loop and never auto-stop at the section length.
-      if (transport.looperOverdub) emit(FRONTEND_EVENTS.setLooperOverdub, { enabled: false });
-      emit(FRONTEND_EVENTS.setLooperLengthBars, { bars: targetSection.bars });
-      onSwitchTab?.("loop");
-      emit(FRONTEND_EVENTS.setLooperRecording, { enabled: true });
-    } else {
-      if (transport.takeOverdub) emit(FRONTEND_EVENTS.setTakeOverdub, { enabled: false });
-      onSwitchTab?.("take");
-      emit(FRONTEND_EVENTS.startRecording);
+  const stopCapture = () => {
+    if (!songCapture?.active) return;
+    if (songCapture.phase === "countin" || songCapture.preRoll)
+      emit(FRONTEND_EVENTS.cancelSongCapture);
+    else
+      emit(FRONTEND_EVENTS.stopSongCapture);
+  };
+
+  // One Stop for whatever the Song tab has running. Returns false when
+  // nothing was running, so Space can fall through to Play.
+  const stopEverything = () => {
+    if (songCapture?.active && songCapture.songId === song?.id) {
+      stopCapture();
+      return true;
     }
+    if (transport.songPlaying) {
+      emit(FRONTEND_EVENTS.stopSong);
+      return true;
+    }
+    if (practiceRunning) {
+      stopRehearsal();
+      return true;
+    }
+    return false;
+  };
 
-    onPendingCaptureChange?.({
+  const playFrom = (sectionIndex) => {
+    if (!song || capturing || song.sections.length === 0) return;
+    emit(FRONTEND_EVENTS.playSong, {
       songId: song.id,
-      sectionId: targetSection.id,
-      mode,
-      startedAt: Date.now(),
+      fromSectionIndex: Math.max(0, Math.min(song.sections.length - 1, sectionIndex)),
+      loopSection: false,
     });
   };
 
-  const stopSectionCapture = () => {
-    if (!pendingCapture) return;
-    if (pendingCapture.mode === "loop") emit(FRONTEND_EVENTS.setLooperRecording, { enabled: false });
-    else emit(FRONTEND_EVENTS.stopRecording);
+  const playSelectedSection = () => {
+    if (!song || capturing) return;
+    // "Stop loop" only stops a section loop; during full-song playback the
+    // button starts the selected section's loop instead.
+    if (transport.songPlaying && transport.songLoopSection) {
+      emit(FRONTEND_EVENTS.stopSong);
+      return;
+    }
+    emit(FRONTEND_EVENTS.playSong, {
+      songId: song.id,
+      fromSectionIndex: selectedIndex,
+      loopSection: true,
+    });
   };
 
-  // Space belongs to the Song tab: the selected section is local state, so
-  // the App handler deliberately ignores Space in this mode.
+  const recordThisSection = () => {
+    if (!song || !section || capturing) return;
+    emit(FRONTEND_EVENTS.startSongCapture, { songId: song.id, sectionId: section.id });
+  };
+
+  const selectTake = (take) => {
+    if (!song || !section) return;
+    setDeleteTakeConfirm(null);
+    emit(FRONTEND_EVENTS.setSongTakeActive, {
+      songId: song.id,
+      sectionId: section.id,
+      takeId: take.id,
+    });
+  };
+
+  const deleteTake = (take) => {
+    if (!song || !section) return;
+    if (deleteTakeConfirm !== take.id) {
+      setDeleteTakeConfirm(take.id);
+      return;
+    }
+    emit(FRONTEND_EVENTS.deleteSongTake, {
+      songId: song.id,
+      sectionId: section.id,
+      takeId: take.id,
+    });
+    setDeleteTakeConfirm(null);
+  };
+
+  const importSnippet = (snippet) => {
+    if (!song || !section || !snippet) return;
+    emit(FRONTEND_EVENTS.importSongTake, {
+      songId: song.id,
+      sectionId: section.id,
+      snippetId: Number(snippet.id),
+    });
+    setLinkOpen(false);
+    setLinkQuery("");
+  };
+
+  // Space stops whatever runs, else plays from the selected section; R
+  // records the selected section (or stops a capture in this song). The App
+  // handler ignores both in song mode. Editable targets and focused controls
+  // keep their native activation.
   useEffect(() => {
     const onKeyDown = (event) => {
       if (event.defaultPrevented) return;
-      if (event.key !== " ") return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (templateOpen || suggestOpen || chordPicker || linkOpen) return;
-      if (isEditable(event.target) || isEditable(document.activeElement)) return;
-      if (isControl(document.activeElement)) return;
-      if (!section) return;
-      event.preventDefault();
 
-      if (capturing && pendingCapture?.sectionId === section.id) {
-        stopSectionCapture();
+      if (event.key === "Escape") {
+        if (templateOpen || addOpen || fillOpen || chordPicker || linkOpen) {
+          event.preventDefault();
+          setTemplateOpen(false);
+          setAddOpen(false);
+          setFillOpen(false);
+          setChordPicker(null);
+          setLinkOpen(false);
+          setLinkQuery("");
+          return;
+        }
+        if (isEditable(event.target) || isEditable(document.activeElement)) return;
+        event.preventDefault();
+        if (!stopEverything()) {
+          // Preserve the shared Escape behaviour from the Song tab: a library
+          // snippet or take review keeps playing behind this tab, so stop it
+          // once nothing song-specific was running.
+          if (Number(transport.playingSnippetId ?? -1) >= 0)
+            emit(FRONTEND_EVENTS.stopPlayback);
+          else if (transport.takePlaying)
+            emit(FRONTEND_EVENTS.setTakePlayback, { enabled: false });
+        }
         return;
       }
-      recordSection(section, "loop");
+
+      if (isEditable(event.target) || isEditable(document.activeElement)) return;
+      if (isControl(document.activeElement)) return;
+      if (!song) return;
+
+      if (event.key === " ") {
+        event.preventDefault();
+        if (!stopEverything()) playFrom(selectedIndex);
+        return;
+      }
+
+      if (event.key.toLowerCase() === "r") {
+        event.preventDefault();
+        if (songCapture?.active && songCapture.songId === song.id) {
+          stopCapture();
+          return;
+        }
+        recordThisSection();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, capturing, pendingCapture, templateOpen, suggestOpen, chordPicker, linkOpen]);
+  }, [song, selectedIndex, songCaptureHere, songCapture, capturing, practiceRunning,
+      transport.songPlaying, transport.playingSnippetId, transport.takePlaying,
+      templateOpen, addOpen, fillOpen, chordPicker, linkOpen]);
+
+  // --- Name, sections and the footer -------------------------------------
 
   const handleNameChange = (value) => {
     setNameDraft(value);
-    nameDraftRef.current = value;
+    nameDraftRef.current = {
+      songId: song?.id ?? null,
+      value,
+    };
     clearTimeout(nameTimer.current);
     nameTimer.current = setTimeout(() => {
       nameTimer.current = null;
-      flushNameDraft();
+      commitName(nameDraftRef.current);
     }, NAME_DEBOUNCE_MS);
   };
 
   const handleSongSelect = (id) => {
     flushNameDraft();
+    commitDrafts(draftsRef.current);
+    stopPlanPlayback();
     setDeleteConfirm(false);
     onActiveSongChange?.(id);
   };
 
   const createFromTemplate = (templateId) => {
-    // Commit a pending name edit for the current song before switching away.
+    // Commit pending edits for the current song before switching away.
     flushNameDraft();
+    commitDrafts(draftsRef.current);
+    stopPlanPlayback();
     const template = SONG_TEMPLATES.find((entry) => entry.id === templateId);
     const next = createSong({
       name: templateId === "blank" ? "New song" : `${template?.name ?? "New"} song`,
@@ -487,24 +777,65 @@ export function Song({
     emitSave(next);
     setTemplateOpen(false);
     setDeleteConfirm(false);
+    setSelectedSectionId(next.sections[0]?.id ?? null);
     onActiveSongChange?.(next.id);
-    preferSectionRef.current = {
-      songId: next.id,
-      sectionId: next.sections[0]?.id ?? null,
-      waitForSection: false,
-    };
   };
 
-  const addSectionToSong = () => {
+  const addSectionFromPreset = (presetId) => {
     if (!song) return;
-    const next = addSection(song);
-    const added = next.sections[next.sections.length - 1];
+    const base = workingSong();
+    const next = insertSectionFromPreset(base, presetId, section?.id ?? null);
+    // At the cap the helper returns the original; do not select or save.
+    if (next === base) return;
+    const added = next.sections.find(
+      (entry) => !base.sections.some((existing) => existing.id === entry.id),
+    );
+    stopPlanPlayback();
     emitSave(next);
-    preferSectionRef.current = {
-      songId: song.id,
-      sectionId: added?.id ?? null,
-      waitForSection: true,
-    };
+    setAddOpen(false);
+    setSelectedSectionId(added?.id ?? null);
+  };
+
+  const duplicateCurrentSection = () => {
+    if (!song || !section) return;
+    const base = workingSong();
+    const next = duplicateSection(base, section.id);
+    if (next === base) return;
+    const copy = next.sections.find(
+      (entry) => !base.sections.some((existing) => existing.id === entry.id),
+    );
+    stopPlanPlayback();
+    emitSave(next);
+    setSelectedSectionId(copy?.id ?? null);
+  };
+
+  const moveCurrentSection = (delta) => {
+    if (!song || !section) return;
+    const base = workingSong();
+    const next = moveSection(base, section.id, delta);
+    if (next === base) return;
+    stopPlanPlayback();
+    emitSave(next);
+  };
+
+  const changeSectionBars = (bars) => {
+    if (!song || !section) return;
+    const base = workingSong();
+    const next = setSectionBars(base, section.id, bars);
+    if (next === base) return;
+    stopPlanPlayback();
+    emitSave(next);
+  };
+
+  const removeCurrentSection = () => {
+    if (!song || !section) return;
+    if (deleteSectionConfirm !== section.id) {
+      setDeleteSectionConfirm(section.id);
+      return;
+    }
+    stopPlanPlayback();
+    emit(FRONTEND_EVENTS.deleteSongSection, { songId: song.id, sectionId: section.id });
+    setDeleteSectionConfirm(null);
   };
 
   const deleteSong = () => {
@@ -513,62 +844,9 @@ export function Song({
       setDeleteConfirm(true);
       return;
     }
+    stopPlanPlayback();
     emit(FRONTEND_EVENTS.deleteSong, { id: song.id });
     setDeleteConfirm(false);
-    setPendingAttach(null);
-    onPendingCaptureChange?.(null);
-  };
-
-  const linkSnippet = (snippet) => {
-    if (!song || !section) return;
-    const recordedBars = snippetBarsAtSongTempo(snippet, song) || section.bars;
-    emitSave(updateSection(song, section.id, {
-      snippetId: Number(snippet.id),
-      recordedBpm: 0,
-      recordedBars,
-    }));
-    setLinkOpen(false);
-    setLinkQuery("");
-  };
-
-  const clearLink = () => {
-    if (!song || !section) return;
-    emitSave(updateSection(song, section.id, {
-      snippetId: 0,
-      recordedBpm: 0,
-      recordedBars: 0,
-    }));
-  };
-
-  const saveAndAttach = () => {
-    if (!song || !section || !pendingCapture) return;
-    const mode = pendingCapture.mode;
-    if (mode === "loop" && !(Number(transport.audioLoopLength) > 0)) return;
-    if (mode === "take" && !transport.takePending) return;
-
-    setPendingAttach({
-      songId: song.id,
-      sectionId: section.id,
-      previousIds: snippets.map((snippet) => Number(snippet.id)),
-      mode,
-    });
-    if (mode === "loop") emit(FRONTEND_EVENTS.saveLoop);
-    else emit(FRONTEND_EVENTS.saveTake, { id: transport.selectedTakeId });
-  };
-
-  const discardPendingTake = () => {
-    emit(FRONTEND_EVENTS.discardTake, { id: transport.selectedTakeId });
-    setPendingAttach(null);
-    onPendingCaptureChange?.(null);
-  };
-
-  const createSetlistFromSong = () => {
-    if (!song) return;
-    const ids = snippetIdsInOrder(song);
-    const name = setlistName.trim() || song.name;
-    if (ids.length === 0 || !name) return;
-    emit(FRONTEND_EVENTS.createSetlist, { name, ids });
-    setSetlistName("");
   };
 
   const copyChart = async () => {
@@ -582,39 +860,44 @@ export function Song({
     }
   };
 
-  const applyPreset = (preset) => {
-    if (!song || !section) return;
-    // Keep the input in step with the document, or a later blur would
-    // commit the old name and revert the preset.
-    setSectionNameDraft(preset.name);
-    const named = updateSection(song, section.id, { name: preset.name });
-    emitSave(setSectionBars(named, section.id, preset.bars));
+  const saveSongNow = () => {
+    if (!song) return;
+    flushNameDraft();
+    commitDrafts(draftsRef.current);
+    emit(FRONTEND_EVENTS.saveSongNow, { songId: song.id });
+    setSavePulse(true);
+    window.clearTimeout(savePulseTimer.current);
+    savePulseTimer.current = window.setTimeout(() => setSavePulse(false), 2000);
   };
 
+  // --- Section drafts -----------------------------------------------------
+
   const commitSectionName = () => {
-    if (!song || !section) return;
+    if (!section) return;
     const trimmed = sectionNameDraft.trim().slice(0, 40);
     if (!trimmed || trimmed === section.name) {
       setSectionNameDraft(section.name);
       return;
     }
-    emitSave(updateSection(song, section.id, { name: trimmed }));
+    emitSave(updateSection(workingSong(), section.id, { name: trimmed }));
   };
 
   const commitIdea = () => {
-    if (!song || !section) return;
+    if (!section) return;
     const trimmed = ideaDraft.trim().slice(0, 200);
     if (trimmed === section.idea) return;
-    emitSave(updateSection(song, section.id, { idea: trimmed }));
+    emitSave(updateSection(workingSong(), section.id, { idea: trimmed }));
   };
 
   // Lyrics keep their internal line breaks: only the ends are trimmed.
   const commitLyrics = () => {
-    if (!song || !section) return;
+    if (!section) return;
     const trimmed = lyricsDraft.trim().slice(0, 2000);
     if (trimmed === section.lyrics) return;
-    emitSave(updateSection(song, section.id, { lyrics: trimmed }));
+    emitSave(updateSection(workingSong(), section.id, { lyrics: trimmed }));
   };
+
+  // --- Chords -------------------------------------------------------------
 
   const catalog = useMemo(
     () => (song ? buildChordCatalog(song.keyRoot, song.keyScale) : []),
@@ -623,30 +906,61 @@ export function Song({
   const diatonicChords = catalog.filter((chord) => chord.group === "diatonic");
   const borrowedChords = catalog.filter((chord) => chord.group === "borrowed");
   const templates = song ? chordTemplates(song.keyScale) : [];
-  const linkedSnippet = section?.snippetId > 0 ? snippetMap.get(Number(section.snippetId)) : null;
-  const missingLink = Boolean(section?.snippetId > 0 && !linkedSnippet);
-  const tempoMismatch = Boolean(section && section.recordedBpm > 0
-    && Math.abs(Number(section.recordedBpm) - Number(song?.bpm ?? 0)) > 0.5);
-  const linkedPlaying = Boolean(linkedSnippet && playingId === Number(linkedSnippet.id));
-  const linkedMelodyPlaying = Boolean(linkedSnippet
-    && melodyPlayingSource === "snippet"
-    && melodyPlayingId === Number(linkedSnippet.id));
-  const linkedIds = song ? snippetIdsInOrder(song) : [];
-  const pendingHere = Boolean(pendingCapture && song && pendingCapture.songId === song.id
-    && section && pendingCapture.sectionId === section.id);
-  const hasCaptureMedia = pendingHere && (
-    (pendingCapture.mode === "loop" && Number(transport.audioLoopLength) > 0)
-    || (pendingCapture.mode === "take" && Boolean(transport.takePending))
-  );
+  const pickerChord = chordPicker && section
+    ? section.chords.find((chord) => chord.bar === chordPicker.bar) ?? null
+    : null;
 
-  const linkOptions = useMemo(() => {
-    const query = linkQuery.trim().toLowerCase();
-    return snippets
-      .filter((snippet) => !query
-        || String(snippet.name ?? "").toLowerCase().includes(query)
-        || String(snippet.key ?? "").toLowerCase().includes(query))
-      .slice(0, 40);
-  }, [snippets, linkQuery]);
+  // Picking (or clearing) a chord advances the picker one bar and closes it
+  // after the last bar, so a progression can be entered without reopening.
+  const advanceChordPicker = (bar) => {
+    if (!section) return;
+    const nextBar = bar + 1;
+    setChordPicker(nextBar < section.bars ? { sectionId: section.id, bar: nextBar } : null);
+  };
+
+  const chooseChord = (chord) => {
+    if (!section || !chordPicker) return;
+    const bar = chordPicker.bar;
+    emitSave(setChordAtBar(workingSong(), section.id, bar, chord));
+    advanceChordPicker(bar);
+  };
+
+  const clearChord = () => {
+    if (!section || !chordPicker) return;
+    const bar = chordPicker.bar;
+    emitSave(clearChordAtBar(workingSong(), section.id, bar));
+    advanceChordPicker(bar);
+  };
+
+  // --- Import and takes ---------------------------------------------------
+
+  const linkOptions = useMemo(
+    () => songLinkOptions(snippets, linkQuery),
+    [snippets, linkQuery],
+  );
+  const sortedTakes = useMemo(() => {
+    if (!section) return [];
+    return [...section.takes].sort((a, b) => {
+      const at = Date.parse(String(a.createdAt ?? "")) || 0;
+      const bt = Date.parse(String(b.createdAt ?? "")) || 0;
+      return (bt - at) || String(b.id).localeCompare(String(a.id));
+    });
+  }, [section?.takes]);
+
+  const playHint = hasTakes
+    ? clickOn
+      ? "Active takes play in section order, with the click."
+      : "The click is off — playback is silent between takes."
+    : clickOn
+      ? "No section has a take yet — playback will only sound the click."
+      : "No section has a take yet — playback will be silent (click is off).";
+
+  const sectionCapReached = (song?.sections.length ?? 0) >= SONG_LIMITS.maxSections;
+  const addLimitReason = (bars) => sectionCapReached
+    ? `The song already has ${SONG_LIMITS.maxSections} sections. Remove one before adding another.`
+    : `Adding ${bars} bars would take the song past ${SONG_LIMITS.maxTotalBars} bars.`;
+  const barsLimitReason = (barCount) =>
+    `${barCount} bars would take the song past ${SONG_LIMITS.maxTotalBars} bars.`;
 
   if (!song) {
     return (
@@ -654,8 +968,8 @@ export function Song({
         <div className="song-empty-card">
           <h3>Plan a song</h3>
           <p>
-            A song holds ordered sections, one chord per bar, a melody/idea line, lyrics and one
-            linked recording per section. Start from a template:
+            A song holds ordered sections with chords and lyrics, plus takes recorded straight
+            into the song. Start from a template:
           </p>
           <div className="song-empty-templates">
             {SONG_TEMPLATES.map((template) => (
@@ -674,6 +988,9 @@ export function Song({
       </div>
     );
   }
+
+  const takes = section?.takes ?? [];
+  const takeCount = takes.length;
 
   return (
     <div className="song-builder">
@@ -733,7 +1050,7 @@ export function Song({
             onBlur={() => {
               if (!nameDraft.trim()) {
                 setNameDraft(song.name);
-                nameDraftRef.current = song.name;
+                nameDraftRef.current = { songId: song.id, value: song.name };
               }
             }}
             aria-label="Song name"
@@ -744,7 +1061,7 @@ export function Song({
           <span>Key</span>
           <select
             value={song.keyRoot}
-            onChange={(event) => emitSave({ ...song, keyRoot: Number(event.target.value) })}
+            onChange={(event) => emitSave({ ...workingSong(), keyRoot: Number(event.target.value) })}
             aria-label="Song key root"
             title="Changing the key does not transpose existing chords."
           >
@@ -758,7 +1075,7 @@ export function Song({
           <span>Scale</span>
           <select
             value={song.keyScale}
-            onChange={(event) => emitSave({ ...song, keyScale: event.target.value })}
+            onChange={(event) => emitSave({ ...workingSong(), keyScale: event.target.value })}
             aria-label="Song scale"
           >
             <option value="major">major</option>
@@ -767,127 +1084,198 @@ export function Song({
         </label>
 
         <span className="song-summary">
-          {keyLabel(song)} · {totalBars(song)} bars - approx {formatSongDuration(songDurationSeconds(song))}
+          {keyLabel(song)} · {Math.round(song.bpm)} BPM · {song.numerator}/{song.denominator}
+          {" · "}{totalBars(song)} bars · ~{formatSongDuration(songDurationSeconds(song))}
+          {" · "}{songCoverage.withTakes}/{songCoverage.sections} with takes
         </span>
 
-        <button type="button" className="btn btn-sm" onClick={copyChart}>
-          {copied ? "Copied" : "Copy chart"}
+        <button
+          type="button"
+          className={`btn btn-sm song-save ${savePulse ? "is-saved" : ""}`}
+          onClick={saveSongNow}
+          title="Save the song now. Takes save automatically when recording stops."
+        >
+          {savePulse ? "Saved" : "Save"}
         </button>
+        <span className="song-save-hint">{savePulse ? "Saved just now" : "Autosaves"}</span>
+        <span className="song-hint song-tempo-hint">
+          Tempo and meter are changed in the sync strip.
+        </span>
       </div>
 
-      <div className="song-rehearsal" role="group" aria-label="Song rehearsal">
-        <div className="song-rehearsal-actions">
-          {practiceRunning ? (
-            <button type="button" className="btn btn-sm song-rehearsal-stop" onClick={stopRehearsal}>
-              Stop rehearsal
+      {transport.lastSaveError && transport.lastSaveError !== dismissedError ? (
+        <div className="song-error" role="alert">
+          <span>{transport.lastSaveError}</span>
+          <button type="button" className="song-icon-btn" onClick={() => setDismissedError(transport.lastSaveError)} aria-label="Dismiss message">x</button>
+        </div>
+      ) : null}
+
+      {songCapture?.active ? (
+        <div className={`song-capture-banner ${capturePhase === "countin" ? "is-countin" : "is-recording"}`}>
+          <div className="song-capture-live" role="status" aria-live="polite">
+            <span className="song-capture-dot" aria-hidden="true" />
+            <div className="song-capture-copy">
+              <strong>{capturePhase === "countin" ? "Get ready" : "Recording"}</strong>
+              <span>
+                {captureSong && captureSong.id !== song.id ? `${captureSong.name} · ` : ""}
+                {captureSection?.name ?? "Section"}
+                {capturePhase === "countin"
+                  ? ` · count-in ${Math.max(1, Number(songCapture.countInBeat ?? 1))} / ${Math.max(1, countInBeats)}`
+                  : ` · bar ${captureBar + 1} / ${captureSection?.bars ?? "?"}`}
+              </span>
+            </div>
+            <div className="song-capture-track" aria-hidden="true">
+              <span style={{
+                width: `${Math.round(
+                  Math.min(1, capturePhase === "countin"
+                    ? Math.max(1, Number(songCapture.countInBeat ?? 1)) / Math.max(1, countInBeats)
+                    : (captureBar + 1) / Math.max(1, captureSection?.bars ?? 1)) * 100,
+                )}%`,
+              }} />
+            </div>
+          </div>
+          <div className="song-capture-actions">
+            {capturePhase === "countin" ? (
+              <button type="button" className="btn btn-sm" onClick={() => emit(FRONTEND_EVENTS.cancelSongCapture)}>
+                Cancel count-in
+              </button>
+            ) : (
+              <>
+                <button type="button" className="btn btn-sm song-capture-stop" onClick={() => emit(FRONTEND_EVENTS.stopSongCapture)}>
+                  Stop and keep
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => emit(FRONTEND_EVENTS.cancelSongCapture)}>
+                  Cancel
+                </button>
+              </>
+            )}
+            {captureSong && captureSection
+                && (captureSong.id !== song.id || captureSection.id !== sectionId) ? (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  if (captureSong.id !== song.id) onActiveSongChange?.(captureSong.id);
+                  setSelectedSectionId(captureSection.id);
+                }}
+              >
+                Show section
+              </button>
+            ) : null}
+          </div>
+          {now && songCaptureHere ? <NowReadout now={now} /> : null}
+        </div>
+      ) : null}
+
+      {songCapture?.active ? null : (
+        <div className="song-transport" role="group" aria-label="Song transport">
+          {transport.songPlaying || practiceRunning ? (
+            <button type="button" className="btn song-transport-stop" onClick={stopEverything}>
+              Stop
             </button>
           ) : (
             <>
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => playFrom(0)}
+                disabled={capturing || song.sections.length === 0}
+                title="Play the song from the first section"
+              >
+                Play song
+              </button>
+              {selectedIndex > 0 ? (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => playFrom(selectedIndex)}
+                  disabled={capturing || song.sections.length === 0}
+                  title={`Play the song from ${section?.name ?? "the selected section"}`}
+                >
+                  Play from {section?.name ?? "section"}
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="btn btn-sm"
                 onClick={() => startRehearsal(selectedIndex)}
                 disabled={!canRehearse}
-                title={barLength > 0
-                  ? `Start the click at ${section?.name ?? "the top"}`
-                  : "Waiting for the audio device"}
+                title={barLength <= 0
+                  ? "Waiting for the audio device"
+                  : clickOn
+                    ? `Count in and practice ${section?.name ?? "the selected section"} with the click`
+                    : `Practice ${section?.name ?? "the selected section"} — the click is off, so it will be silent`}
               >
-                Rehearse from here
-              </button>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => startRehearsal(0)}
-                disabled={!canRehearse}
-                title={barLength > 0 ? "Start the click at the top of the song" : "Waiting for the audio device"}
-              >
-                Rehearse song
+                Practice with click
               </button>
             </>
           )}
-        </div>
 
-        <div
-          className={`song-rehearsal-readout ${practiceRunning ? "is-running" : ""}`}
-          role="group"
-          aria-label="Rehearsal position"
-        >
-          {!practiceRunning ? (
-            <span className="song-hint">
-              Click-only rehearsal — one bar of count-in, then the plan.
-            </span>
-          ) : rehearsal.phase === "countin" ? (
-            <span className="song-rehearsal-countin">
-              Count-in · beat {rehearsal.countInBeat} / {Math.max(1, Number(song.numerator) || 4)}
-            </span>
-          ) : (
-            <>
-              <span className="song-rehearsal-section">{practiceSection?.name ?? ""}</span>
-              <span className="song-rehearsal-bar">
-                bar {rehearsal.barInSection + 1} / {practiceSection?.bars ?? 0}
-                <span className="song-rehearsal-bar-song">
-                  {" · "}song bar {rehearsal.barInSong + 1} / {totalBars(song)}
-                </span>
-              </span>
-            </>
-          )}
-        </div>
+          {now ? <NowReadout now={now} /> : null}
 
-        {practiceRunning && rehearsal.phase !== "countin" ? (
-          <div className="song-rehearsal-chord" role="group" aria-label="Current chord">
-            {rehearsal.chord ? (
-              <>
-                <strong>{rehearsal.chord.symbol}</strong>
-                {rehearsal.chord.name ? <span>{rehearsal.chord.name}</span> : null}
-              </>
-            ) : (
-              <span className="song-hint">no chord</span>
-            )}
-          </div>
-        ) : null}
-
-        {practiceRunning && rehearsal.phase === "playing" && practiceSection?.lyrics ? (
-          <div className="song-rehearsal-lyrics">{practiceSection.lyrics}</div>
-        ) : null}
-
-        {practiceRunning && transport.metronomeEnabled === false ? (
-          <span className="song-hint song-rehearsal-warn">
-            Click is off — turn it on in the sync strip.
+          <span className="song-hint song-play-hint">
+            {transport.songPlaying || practiceRunning
+              ? practiceRunning && !clickOn
+                ? "Click is off — practice is silent."
+                : "Space stops. The arrangement marks the current section."
+              : playHint}
           </span>
-        ) : null}
-      </div>
+          <span className="song-hint song-shortcut-hint">
+            Space: play or stop · R: record the selected section · Esc: stop or close a picker
+          </span>
+        </div>
+      )}
 
-      <div className="song-arrangement" role="group" aria-label="Song arrangement">
-        {song.sections.map((entry, index) => {
-          const current = practiceRunning && rehearsal.sectionIndex === index
-            && (rehearsal.phase === "playing" || rehearsal.phase === "countin");
-          return (
-            <button
-              key={entry.id}
-              type="button"
-              className={`song-block song-tone-${sectionTone(entry.name)} ${entry.id === sectionId ? "is-selected" : ""} ${current ? "is-current" : ""}`}
-              style={{ flexGrow: entry.bars }}
-              onClick={() => setSelectedSectionId(entry.id)}
-              aria-pressed={entry.id === sectionId}
-              aria-label={`${entry.name}, ${entry.bars} bars`}
-            >
-              <span className="song-block-name">{entry.name}</span>
-              <span className="song-block-bars">{entry.bars}</span>
-            </button>
-          );
-        })}
-        {song.sections.length === 0 ? (
-          <span className="song-hint">No sections yet — add one below.</span>
+      <div className="song-arrangement-wrap">
+        <div className="song-arrangement" role="group" aria-label="Song arrangement">
+          {song.sections.map((entry, index) => {
+            const current = index === currentSectionIndex;
+            const hasTake = entry.takes.length > 0;
+            return (
+              <button
+                key={entry.id}
+                type="button"
+                className={`song-block song-tone-${sectionTone(entry.name)} ${entry.id === sectionId ? "is-selected" : ""} ${current ? "is-current" : ""}`}
+                style={{ flexGrow: entry.bars }}
+                onClick={() => setSelectedSectionId(entry.id)}
+                aria-pressed={entry.id === sectionId}
+                aria-label={`${entry.name}, ${entry.bars} bars, ${hasTake ? "has a take" : "no take"}`}
+              >
+                <span className="song-block-name">{entry.name}</span>
+                <span className="song-block-foot">
+                  <span className="song-block-bars">{entry.bars}</span>
+                  {hasTake ? <span className="song-block-take" title="Has a take" aria-hidden="true" /> : null}
+                </span>
+              </button>
+            );
+          })}
+          {song.sections.length === 0 ? (
+            <span className="song-hint">No sections yet — add one below.</span>
+          ) : null}
+        </div>
+        {playheadPercent !== null ? (
+          <div
+            className="song-arrangement-progress"
+            role="progressbar"
+            aria-label="Song position"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={playheadPercent}
+          >
+            <span style={{ width: `${playheadPercent}%` }} />
+          </div>
         ) : null}
       </div>
 
       <div className="song-columns">
         <div className="song-sections" aria-label="Sections">
           {song.sections.map((entry, index) => {
-            const snippet = entry.snippetId > 0 ? snippetMap.get(Number(entry.snippetId)) : null;
             const summary = entry.chords.slice(0, 3).map((chord) => chord.symbol).join(" · ");
-            const current = practiceRunning && rehearsal.sectionIndex === index
-              && (rehearsal.phase === "playing" || rehearsal.phase === "countin");
+            const current = index === currentSectionIndex;
+            const hasTake = entry.takes.length > 0;
+            const legacySnippet = entry.snippetId > 0
+              ? snippetMap.get(Number(entry.snippetId)) ?? null
+              : null;
             return (
               <div
                 key={entry.id}
@@ -900,52 +1288,61 @@ export function Song({
                   aria-pressed={entry.id === sectionId}
                 >
                   <span className="song-row-index">{sectionStartBar(song, index) + 1}</span>
+                  <span className={`song-row-take ${hasTake ? "has-take" : ""}`} aria-hidden="true" />
                   <span className="song-row-text">
                     <span className="song-row-name">{entry.name}</span>
                     <span className="song-row-meta">
                       {entry.bars} bars{summary ? ` · ${summary}` : ""}
-                      {entry.lyrics ? " · LYRICS" : ""}
-                      {entry.snippetId > 0 ? (snippet ? " · LINKED" : " · MISSING") : ""}
+                      {entry.lyrics ? " · lyrics" : ""}
+                      {hasTake
+                        ? ` · ${entry.takes.length} take${entry.takes.length === 1 ? "" : "s"}`
+                        : " · no take"}
+                      {entry.snippetId > 0
+                        ? legacySnippet ? " · library link" : " · missing library link"
+                        : ""}
                     </span>
                   </span>
-                  {pendingCapture?.songId === song.id && pendingCapture.sectionId === entry.id ? (
-                    <span className="song-row-badge" aria-label="Capture not attached">REC</span>
+                  {songCapture?.active && songCapture.songId === song.id && songCapture.sectionId === entry.id ? (
+                    <span className="song-row-badge" aria-label="Recording this section">REC</span>
                   ) : null}
                 </button>
-                <div className="song-row-move">
-                  <button
-                    type="button"
-                    className="song-icon-btn"
-                    onClick={() => emitSave(moveSection(song, entry.id, -1))}
-                    disabled={index === 0}
-                    aria-label={`Move ${entry.name} up`}
-                  >
-                    ↑
-                  </button>
-                  <button
-                    type="button"
-                    className="song-icon-btn"
-                    onClick={() => emitSave(moveSection(song, entry.id, 1))}
-                    disabled={index === song.sections.length - 1}
-                    aria-label={`Move ${entry.name} down`}
-                  >
-                    ↓
-                  </button>
-                  <button
-                    type="button"
-                    className="song-icon-btn"
-                    onClick={() => emitSave(removeSection(song, entry.id))}
-                    aria-label={`Remove ${entry.name}`}
-                  >
-                    ×
-                  </button>
-                </div>
               </div>
             );
           })}
-          <button type="button" className="btn btn-sm song-add-section" onClick={addSectionToSong}>
-            Add section
-          </button>
+          <div className="song-add">
+            <button
+              type="button"
+              className="btn btn-sm song-add-section"
+              onClick={() => setAddOpen((open) => !open)}
+              aria-expanded={addOpen}
+              aria-haspopup="true"
+              title={sectionCapReached
+                ? `The song already has ${SONG_LIMITS.maxSections} sections. Remove one before adding another.`
+                : "Add a section after the selected one"}
+            >
+              Add section
+            </button>
+            {addOpen ? (
+              <div className="song-add-menu" role="group" aria-label="Add a section">
+                {SECTION_PRESET_OPTIONS.map((preset) => {
+                  const allowed = canAddSongSection(song, preset.bars);
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      className="song-add-option"
+                      onClick={() => addSectionFromPreset(preset.id)}
+                      disabled={!allowed}
+                      title={allowed ? `Add a ${preset.bars}-bar ${preset.name} section` : addLimitReason(preset.bars)}
+                    >
+                      <span>{preset.name}</span>
+                      <span className="song-add-bars">{preset.bars} bars</span>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+          </div>
         </div>
 
         <div className="song-editor">
@@ -968,27 +1365,254 @@ export function Song({
                   <span>Bars</span>
                   <select
                     value={section.bars}
-                    onChange={(event) => emitSave(setSectionBars(song, section.id, Number(event.target.value)))}
+                    onChange={(event) => changeSectionBars(Number(event.target.value))}
                     aria-label="Section bars"
+                    title={SECTION_BARS.some((bars) => !canSetSectionBars(song, section.id, bars))
+                      ? `Bar counts past the ${SONG_LIMITS.maxTotalBars}-bar song limit are disabled.`
+                      : undefined}
                   >
-                    {SECTION_BARS.map((bars) => (
-                      <option key={bars} value={bars}>{bars}</option>
-                    ))}
+                    {SECTION_BARS.map((bars) => {
+                      const allowed = canSetSectionBars(song, section.id, bars);
+                      return (
+                        <option key={bars} value={bars} disabled={!allowed} title={allowed ? undefined : barsLimitReason(bars)}>
+                          {bars}
+                        </option>
+                      );
+                    })}
                   </select>
                 </label>
+                <div className="song-editor-actions">
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={duplicateCurrentSection}
+                    disabled={!canAddSongSection(song, section.bars)}
+                    title={canAddSongSection(song, section.bars)
+                      ? "Duplicate this section's plan (audio is not copied)"
+                      : addLimitReason(section.bars)}
+                  >
+                    Duplicate
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => moveCurrentSection(-1)}
+                    disabled={selectedIndex === 0}
+                  >
+                    Move earlier
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => moveCurrentSection(1)}
+                    disabled={selectedIndex >= song.sections.length - 1}
+                  >
+                    Move later
+                  </button>
+                  <button
+                    type="button"
+                    className={`song-text-btn ${deleteSectionConfirm === section.id ? "is-danger" : ""}`}
+                    onClick={removeCurrentSection}
+                    onBlur={(event) => {
+                      if (!event.currentTarget.contains(event.relatedTarget)
+                          && deleteSectionConfirm === section.id) setDeleteSectionConfirm(null);
+                    }}
+                  >
+                    {deleteSectionConfirm === section.id
+                      ? `Confirm remove${takeCount > 0 ? ` (and ${takeCount} take${takeCount === 1 ? "" : "s"})` : ""}`
+                      : "Remove section"}
+                  </button>
+                </div>
               </div>
 
-              <div className="song-presets" role="group" aria-label="Section presets">
-                {SECTION_PRESETS.map((preset) => (
+              <div className="song-recording">
+                <div className="song-recording-head">
+                  <span className="song-subhead">Takes</span>
+                  <span className="song-hint">
+                    {takeCount > 0
+                      ? `${takeCount} in this section`
+                      : "No take yet"}
+                  </span>
+                </div>
+
+                <div className="song-section-actions">
                   <button
-                    key={preset.id}
                     type="button"
-                    className="song-chip"
-                    onClick={() => applyPreset(preset)}
+                    className="btn btn-sm song-section-record"
+                    onClick={recordThisSection}
+                    disabled={capturing || sectionTooLong}
+                    title={sectionTooLong
+                      ? "This section is longer than 2:00 at this tempo."
+                      : clickOn
+                        ? `Count in, then record ${section.bars} bars with the song tempo and click`
+                        : `Record ${section.bars} bars immediately - the click is off, so there is no count-in`}
                   >
-                    {preset.name}
+                    Record
                   </button>
-                ))}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={playSelectedSection}
+                    disabled={capturing || (!loopingThisSection && section.takes.length === 0)}
+                    title={loopingThisSection
+                      ? "Stop the section loop"
+                      : section.takes.length === 0
+                        ? "This section has no take yet — record or import one to loop it."
+                        : "Play the selected section with the click, on a loop"}
+                  >
+                    {loopingThisSection ? "Stop loop" : "Loop section"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setLinkOpen((open) => !open)}
+                    aria-expanded={linkOpen}
+                  >
+                    Import
+                  </button>
+                </div>
+
+                {sectionTooLong ? (
+                  <p className="song-hint song-tempo-warn">
+                    This section is longer than 2:00 at this tempo. Shorten it or raise the tempo.
+                  </p>
+                ) : null}
+
+                {!clickOn ? (
+                  <p className="song-hint song-tempo-warn">
+                    Click is off — recording starts immediately without a count-in, and practice is silent.
+                  </p>
+                ) : countInBeats === 0 ? (
+                  <p className="song-hint song-tempo-warn">
+                    Count-in is off — recording starts immediately.
+                  </p>
+                ) : null}
+
+                {takeCount >= MAX_TAKES ? (
+                  <p className="song-hint song-tempo-warn">
+                    This section holds {MAX_TAKES} takes. The next recording replaces the oldest.
+                  </p>
+                ) : null}
+
+                {takeCount === 0 ? (
+                  <p className="song-hint">
+                    Record this section, or import a library recording. Takes stay in the song,
+                    not in the library.
+                  </p>
+                ) : (
+                  <div className="song-take-list" role="group" aria-label="Section takes">
+                    {sortedTakes.map((take) => {
+                      const active = take.id === section.activeTakeId;
+                      const bpmMismatch = take.recordedBpm > 0
+                        && Math.abs(take.recordedBpm - song.bpm) > 0.5;
+                      const date = takeDateLabel(take);
+                      return (
+                        <div key={take.id} className={`song-take ${active ? "is-active" : ""}`}>
+                          <button
+                            type="button"
+                            className="song-take-select"
+                            aria-pressed={active}
+                            onClick={() => selectTake(take)}
+                          >
+                            <span className="song-take-dot" aria-hidden="true">{active ? "●" : "○"}</span>
+                            <span className="song-take-title">
+                              <span className="song-take-name">
+                                {takeLabel(take)}
+                                {active ? <span className="song-take-active">In song</span> : null}
+                              </span>
+                              <span className="song-link-meta">
+                                {takeDurationSeconds(take).toFixed(1)} s
+                                {take.recordedBpm > 0 ? ` · ${Math.round(take.recordedBpm)} BPM` : ""}
+                                {` · ${take.bars} bars`}
+                                {date ? ` · ${date}` : ""}
+                              </span>
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            className={`song-text-btn song-take-delete ${deleteTakeConfirm === take.id ? "is-danger" : ""}`}
+                            onClick={() => deleteTake(take)}
+                            onBlur={(event) => {
+                              if (!event.currentTarget.contains(event.relatedTarget)
+                                  && deleteTakeConfirm === take.id) setDeleteTakeConfirm(null);
+                            }}
+                            aria-label={deleteTakeConfirm === take.id
+                              ? `Confirm delete ${takeLabel(take)}`
+                              : `Delete ${takeLabel(take)}`}
+                          >
+                            {deleteTakeConfirm === take.id ? "Confirm delete" : "Delete"}
+                          </button>
+                          {bpmMismatch ? (
+                            <p className="song-hint song-tempo-warn song-take-warn">
+                              Recorded at {Math.round(take.recordedBpm)} BPM — it won't follow the song tempo.
+                            </p>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {takeCount > 0 ? (
+                  <p className="song-hint">The take marked “In song” plays in the song.</p>
+                ) : null}
+
+                {section.snippetId > 0 ? (
+                  <div className="song-recording-card">
+                    <span className="song-hint">
+                      Old library link: {snippetMap.get(Number(section.snippetId))?.name ?? "missing"}.
+                      Copying the audio into the song leaves the library original in place.
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => emit(FRONTEND_EVENTS.importSongTake, {
+                        songId: song.id,
+                        sectionId: section.id,
+                        snippetId: Number(section.snippetId),
+                      })}
+                    >
+                      Copy into song
+                    </button>
+                  </div>
+                ) : null}
+
+                {linkOpen ? (
+                  <div className="song-link-picker" role="dialog" aria-label="Import a library recording">
+                    <div className="song-picker-head">
+                      <span>Import a recording ({linkOptions.length})</span>
+                      <button type="button" className="song-icon-btn" onClick={() => setLinkOpen(false)} aria-label="Close import picker">×</button>
+                    </div>
+                    <p className="song-hint">Newest first - copies it into this song.</p>
+                    <input
+                      type="search"
+                      value={linkQuery}
+                      onChange={(event) => setLinkQuery(event.target.value)}
+                      placeholder="Search name, key or notes"
+                      aria-label="Search recordings"
+                      autoFocus
+                    />
+                    <div className="song-link-list">
+                      {linkOptions.length === 0 ? (
+                        <p className="song-hint">No matching recordings.</p>
+                      ) : linkOptions.map((snippet) => (
+                        <button
+                          key={snippet.id}
+                          type="button"
+                          className="song-link-option"
+                          onClick={() => importSnippet(snippet)}
+                        >
+                          <span>{snippet.name}</span>
+                          <span className="song-link-meta">
+                            {snippetDateLabel(snippet) ? `${snippetDateLabel(snippet)} · ` : ""}
+                            {snippet.key ? `${snippet.key} · ` : ""}
+                            {Number(snippet.durationSeconds ?? 0).toFixed(1)} s
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ) : null}
               </div>
 
               <div className="song-chord-head">
@@ -996,21 +1620,22 @@ export function Song({
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setSuggestOpen((open) => !open)}
-                  aria-expanded={suggestOpen}
+                  onClick={() => setFillOpen((open) => !open)}
+                  aria-expanded={fillOpen}
                 >
-                  Suggest
+                  Fill progression
                 </button>
-                {suggestOpen ? (
-                  <div className="song-suggest" role="group" aria-label="Chord suggestions">
+                {fillOpen ? (
+                  <div className="song-fill" role="group" aria-label="Fill this section's chords">
+                    <span className="song-hint">Replaces this section's chords.</span>
                     {templates.map((template) => (
                       <button
                         key={template.id}
                         type="button"
                         className="song-chip"
                         onClick={() => {
-                          emitSave(suggestChords(song, section.id, template.id));
-                          setSuggestOpen(false);
+                          emitSave(suggestChords(workingSong(), section.id, template.id));
+                          setFillOpen(false);
                         }}
                       >
                         {template.name}
@@ -1028,19 +1653,21 @@ export function Song({
               >
                 {Array.from({ length: section.bars }, (_, bar) => {
                   const event = section.chords.find((chord) => chord.bar === bar);
-                  const held = !event && section.chords.some((chord) => chord.bar < bar);
-                  const current = practiceRunning && rehearsal.phase === "playing"
-                    && rehearsal.sectionIndex === selectedIndex && rehearsal.barInSection === bar;
+                  const held = event ? null : chordAtBar(section, bar);
+                  const current = selectedIndex === currentSectionIndex && currentChordBar === bar;
+                  const pickerBar = chordPicker
+                    && chordPicker.sectionId === section.id
+                    && chordPicker.bar === bar;
                   return (
                     <button
                       key={bar}
                       type="button"
-                      className={`song-chord-cell ${event ? "has-chord" : held ? "is-held" : ""} ${current ? "is-current" : ""}`}
+                      className={`song-chord-cell ${event ? "has-chord" : held ? "is-held" : ""} ${current ? "is-current" : ""} ${pickerBar ? "is-picker" : ""}`}
                       onClick={() => setChordPicker({ sectionId: section.id, bar })}
-                      aria-label={`Bar ${bar + 1}${event ? `: ${event.symbol}` : held ? ", chord held" : ", no chord"}`}
+                      aria-label={`Bar ${bar + 1}${event ? `: ${event.symbol}` : held ? `, ${held.symbol} held` : ", no chord"}`}
                       aria-haspopup="true"
                     >
-                      {event ? event.symbol : held ? "·" : "+"}
+                      {event ? event.symbol : held ? held.symbol : "+"}
                     </button>
                   );
                 })}
@@ -1049,9 +1676,10 @@ export function Song({
               {chordPicker && chordPicker.sectionId === section.id ? (
                 <div className="song-chord-picker" role="dialog" aria-label={`Chord for bar ${chordPicker.bar + 1}`}>
                   <div className="song-picker-head">
-                    <span>Bar {chordPicker.bar + 1}</span>
+                    <span>Bar {chordPicker.bar + 1} of {section.bars}</span>
                     <button type="button" className="song-icon-btn" onClick={() => setChordPicker(null)} aria-label="Close chord picker">×</button>
                   </div>
+                  <p className="song-hint">Choosing a chord moves the picker to the next bar. Escape closes it.</p>
                   <div className="song-chord-group">
                     <span className="song-subhead">Diatonic</span>
                     <div className="song-chord-options">
@@ -1059,11 +1687,8 @@ export function Song({
                         <button
                           key={`d-${chord.id}`}
                           type="button"
-                          className="song-chord-option"
-                          onClick={() => {
-                            emitSave(setChordAtBar(song, section.id, chordPicker.bar, chord));
-                            setChordPicker(null);
-                          }}
+                          className={`song-chord-option ${pickerChord?.symbol === chord.symbol && pickerChord?.name === chord.name ? "is-assigned" : ""}`}
+                          onClick={() => chooseChord(chord)}
                         >
                           <span className="song-chord-roman">{chord.roman}</span>
                           <span>{chord.symbol}</span>
@@ -1078,12 +1703,9 @@ export function Song({
                         <button
                           key={`b-${chord.id}`}
                           type="button"
-                          className="song-chord-option"
+                          className={`song-chord-option ${pickerChord?.symbol === chord.symbol && pickerChord?.name === chord.name ? "is-assigned" : ""}`}
                           title={chord.label}
-                          onClick={() => {
-                            emitSave(setChordAtBar(song, section.id, chordPicker.bar, chord));
-                            setChordPicker(null);
-                          }}
+                          onClick={() => chooseChord(chord)}
                         >
                           <span className="song-chord-roman">{chord.roman}</span>
                           <span>{chord.symbol}</span>
@@ -1091,14 +1713,7 @@ export function Song({
                       ))}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => {
-                      emitSave(clearChordAtBar(song, section.id, chordPicker.bar));
-                      setChordPicker(null);
-                    }}
-                  >
+                  <button type="button" className="btn btn-sm" onClick={clearChord}>
                     Clear bar
                   </button>
                 </div>
@@ -1135,157 +1750,6 @@ export function Song({
                   aria-label="Section lyrics"
                 />
               </label>
-
-              <div className="song-recording">
-                <div className="song-recording-head">
-                  <span className="song-subhead">Recording</span>
-                  {linkedSnippet ? (
-                    <span className={`song-link-badge ${linkedPlaying ? "is-playing" : ""}`}>
-                      {linkedPlaying ? "PLAYING" : "LINKED"}
-                    </span>
-                  ) : null}
-                </div>
-
-                {linkedSnippet ? (
-                  <div className="song-recording-card">
-                    <div className="song-recording-title">
-                      <strong>{linkedSnippet.name}</strong>
-                      <span>
-                        {linkedSnippet.key ? `${linkedSnippet.key} · ` : ""}
-                        {Number(linkedSnippet.durationSeconds ?? 0).toFixed(1)} s
-                        {section.recordedBpm > 0 ? (
-                          <span className={tempoMismatch ? "song-tempo-warn" : undefined}>
-                            {` · ${Math.round(section.recordedBpm)} BPM`
-                              + (tempoMismatch ? ` (song ${Math.round(song.bpm)})` : "")}
-                          </span>
-                        ) : null}
-                        {section.recordedBars > 0 ? ` · ${section.recordedBars} bars` : ""}
-                      </span>
-                    </div>
-                    <div className="song-recording-actions">
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => emit(
-                          linkedPlaying ? FRONTEND_EVENTS.stopPlayback : FRONTEND_EVENTS.startPlayback,
-                          linkedPlaying ? undefined : { id: Number(linkedSnippet.id) },
-                        )}
-                      >
-                        {linkedPlaying ? "Stop" : "Play"}
-                      </button>
-                      {Number(linkedSnippet.melodyCount ?? 0) > 0 ? (
-                        <button
-                          type="button"
-                          className="btn btn-sm"
-                          onClick={() => emit(FRONTEND_EVENTS.setSnippetMelodyPlayback, {
-                            id: Number(linkedSnippet.id),
-                            enabled: !linkedMelodyPlaying,
-                          })}
-                        >
-                          {linkedMelodyPlaying ? "Stop melody" : `Play melody (${linkedSnippet.melodyCount})`}
-                        </button>
-                      ) : (
-                        <span className="song-hint">No melody notes</span>
-                      )}
-                      <button type="button" className="btn btn-sm" onClick={clearLink}>
-                        Clear link
-                      </button>
-                    </div>
-                  </div>
-                ) : (
-                  <p className="song-hint">
-                    {missingLink
-                      ? "The linked recording is missing (deleted or moved). Clear the link and pick another."
-                      : "No recording linked yet."}
-                  </p>
-                )}
-
-                <div className="song-recording-actions">
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => recordSection(section, "loop")}
-                    disabled={capturing}
-                    title={`Capture a ${section.bars}-bar loop at ${Math.round(song.bpm)} BPM`}
-                  >
-                    Record loop
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => recordSection(section, "take")}
-                    disabled={capturing}
-                  >
-                    Record take
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setLinkOpen((open) => !open)}
-                    aria-expanded={linkOpen}
-                  >
-                    Link
-                  </button>
-                  {hasCaptureMedia ? (
-                    <button type="button" className="btn btn-sm song-attach" onClick={saveAndAttach}>
-                      Save &amp; attach
-                    </button>
-                  ) : null}
-                  {pendingHere && pendingCapture.mode === "take" && transport.takePending ? (
-                    <button type="button" className="btn btn-sm" onClick={discardPendingTake}>
-                      Discard take
-                    </button>
-                  ) : null}
-                  {missingLink ? (
-                    <button type="button" className="btn btn-sm" onClick={clearLink}>
-                      Clear link
-                    </button>
-                  ) : null}
-                </div>
-
-                {pendingHere && capturing && !hasCaptureMedia ? (
-                  <p className="song-hint">
-                    {pendingCapture.mode === "loop"
-                      ? "Recording… switch back to the Loop tab to finish the capture, then Save & attach."
-                      : "Recording… switch back to the Take tab to finish the take, then Save & attach."}
-                  </p>
-                ) : null}
-
-                {linkOpen ? (
-                  <div className="song-link-picker" role="dialog" aria-label="Link a library recording">
-                    <div className="song-picker-head">
-                      <span>Link a recording</span>
-                      <button type="button" className="song-icon-btn" onClick={() => setLinkOpen(false)} aria-label="Close link picker">×</button>
-                    </div>
-                    <input
-                      type="search"
-                      value={linkQuery}
-                      onChange={(event) => setLinkQuery(event.target.value)}
-                      placeholder="Search name or key"
-                      aria-label="Search recordings"
-                      autoFocus
-                    />
-                    <div className="song-link-list">
-                      {linkOptions.length === 0 ? (
-                        <p className="song-hint">No matching recordings.</p>
-                      ) : linkOptions.map((snippet) => (
-                        <button
-                          key={snippet.id}
-                          type="button"
-                          className="song-link-option"
-                          onClick={() => linkSnippet(snippet)}
-                        >
-                          <span>{snippet.name}</span>
-                          <span className="song-link-meta">
-                            {snippet.key ? `${snippet.key} · ` : ""}
-                            {Number(snippet.durationSeconds ?? 0).toFixed(1)} s
-                          </span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ) : null}
-              </div>
             </>
           ) : (
             <p className="song-hint">Add a section to start planning.</p>
@@ -1294,46 +1758,23 @@ export function Song({
       </div>
 
       <div className="song-footer">
-        <div className="song-setlist-form">
-          <label className="song-field">
-            <span>Create setlist</span>
-            <input
-              type="text"
-              value={setlistName}
-              maxLength={60}
-              placeholder={song.name}
-              onChange={(event) => setSetlistName(event.target.value)}
-              aria-label="Setlist name"
-            />
-          </label>
-          <button
-            type="button"
-            className="btn btn-sm"
-            onClick={createSetlistFromSong}
-            disabled={linkedIds.length === 0}
-            title={linkedIds.length === 0
-              ? "Link at least one recording first"
-              : `${linkedIds.length} linked recording${linkedIds.length === 1 ? "" : "s"} in section order`}
-          >
-            Create setlist ({linkedIds.length})
-          </button>
+        <div className="song-footer-actions">
+          <button type="button" className="btn btn-sm" onClick={() => emit(FRONTEND_EVENTS.exportSong, { songId: song.id })}>Export mix</button>
+          <button type="button" className="btn btn-sm" onClick={() => emit(FRONTEND_EVENTS.openSongFolder, { songId: song.id })}>Open song folder</button>
+          <button type="button" className="btn btn-sm" onClick={copyChart}>{copied ? "Copied" : "Copy chart"}</button>
         </div>
-
         <button
           type="button"
           className={`btn btn-sm song-delete ${deleteConfirm ? "is-confirming" : ""}`}
           onClick={deleteSong}
+          onBlur={(event) => {
+            if (!event.currentTarget.contains(event.relatedTarget) && deleteConfirm)
+              setDeleteConfirm(false);
+          }}
         >
           {deleteConfirm ? "Confirm delete" : "Delete song"}
         </button>
       </div>
-
-      {!libraryFolder ? (
-        <p className="song-hint">
-          No library folder is set: recordings and links are session-only until you choose one in
-          the Library.
-        </p>
-      ) : null}
     </div>
   );
 }

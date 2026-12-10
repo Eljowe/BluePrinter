@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BluePrinter VERSION 1.1.0)
+project(BluePrinter VERSION 1.2.0)
 
 # CMake 4.x normalizes install() DESTINATION paths; with this policy set,
 # backslashes in -DBLUEPRINTER_VST3_DIR="C:\Users\...\VST3" are treated as
@@ -70,6 +70,7 @@ target_sources(BluePrinter PRIVATE
     Source/StemCapture.cpp
     Source/SetlistStore.cpp
     Source/SongStore.cpp
+    Source/SongAudioStore.cpp
     Source/ChainStatePersistence.cpp)
 
 target_include_directories(BluePrinter PRIVATE
@@ -79,7 +80,7 @@ target_compile_definitions(BluePrinter PRIVATE
     JUCE_USE_CURL=0
     JUCE_PLUGINHOST_VST3=1
     JUCE_IGNORE_VST3_MISMATCHED_PARAMETER_ID_WARNING=1
-    JUCE_ENABLE_DBG_OUTPUT=1)
+    JUCE_ENABLE_DBG_OUTPUT=$<IF:$<CONFIG:Debug>,1,0>)
 
 # The WebView2 backend definition only makes sense on Windows.
 # JUCE_ASIO enables the ASIO audio backend (Windows-only) so ASIO drivers
@@ -181,10 +182,9 @@ if(WIN32)
     # WebViewEditor.cpp walks up from the executable looking for this
     # directory. Skip silently if it doesn't exist (e.g. a build done
     # without running `npm install && npm run build` first).
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist/index.html")
-        install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist"
-            DESTINATION WebUI)
-    endif()
+    install(DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist"
+        DESTINATION WebUI
+        OPTIONAL)
 
     # Embed the WebUI into the VST3 bundle at build time
     # (Contents/Resources/WebUI/dist — copy_directory copies the *contents*
@@ -192,13 +192,13 @@ if(WIN32)
     # the editor can always find it, regardless of which process hosts the
     # plugin. A build-time copy (not an install rule) so any install that
     # copies the bundle straight from the build tree carries the UI too.
-    if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist/index.html")
-        add_custom_command(TARGET BluePrinter_VST3 POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist"
-                "$<TARGET_FILE_DIR:BluePrinter_VST3>/../../Contents/Resources/WebUI/dist"
-            COMMENT "Embedding WebUI into VST3 bundle")
-    endif()
+    add_custom_command(TARGET BluePrinter_VST3 POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist
+            -DDST=$<TARGET_FILE_DIR:BluePrinter_VST3>/../../Contents/Resources/WebUI/dist
+            -DCONFIG=$<CONFIG>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy-webui.cmake"
+        COMMENT "Embedding WebUI into VST3 bundle")
 endif()
 
 # Make the built artefacts self-contained on every platform (0044/0045):
@@ -207,28 +207,32 @@ endif()
 # WebUI next to the standalone and into each plugin bundle's Resources. The
 # Windows VST3 embed lives in the `if(WIN32)` block above; this covers the
 # non-Windows VST3 and the macOS AU.
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist/index.html")
-    add_custom_command(TARGET BluePrinter_Standalone POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E copy_directory
-            "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist"
-            "$<TARGET_FILE_DIR:BluePrinter_Standalone>/WebUI/dist"
-        COMMENT "Copying WebUI next to the standalone")
+add_custom_command(TARGET BluePrinter_Standalone POST_BUILD
+    COMMAND ${CMAKE_COMMAND}
+        -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist
+        -DDST=$<TARGET_FILE_DIR:BluePrinter_Standalone>/WebUI/dist
+        -DCONFIG=$<CONFIG>
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy-webui.cmake"
+    COMMENT "Copying WebUI next to the standalone")
 
-    if(NOT WIN32)
-        add_custom_command(TARGET BluePrinter_VST3 POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist"
-                "$<TARGET_FILE_DIR:BluePrinter_VST3>/../../Contents/Resources/WebUI/dist"
-            COMMENT "Embedding WebUI into VST3 bundle")
-    endif()
+if(NOT WIN32)
+    add_custom_command(TARGET BluePrinter_VST3 POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist
+            -DDST=$<TARGET_FILE_DIR:BluePrinter_VST3>/../../Contents/Resources/WebUI/dist
+            -DCONFIG=$<CONFIG>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy-webui.cmake"
+        COMMENT "Embedding WebUI into VST3 bundle")
+endif()
 
-    if(APPLE)
-        add_custom_command(TARGET BluePrinter_AU POST_BUILD
-            COMMAND ${CMAKE_COMMAND} -E copy_directory
-                "${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist"
-                "$<TARGET_FILE_DIR:BluePrinter_AU>/../../Contents/Resources/WebUI/dist"
-            COMMENT "Embedding WebUI into AU bundle")
-    endif()
+if(APPLE)
+    add_custom_command(TARGET BluePrinter_AU POST_BUILD
+        COMMAND ${CMAKE_COMMAND}
+            -DSRC=${CMAKE_CURRENT_SOURCE_DIR}/WebUI/dist
+            -DDST=$<TARGET_FILE_DIR:BluePrinter_AU>/../../Contents/Resources/WebUI/dist
+            -DCONFIG=$<CONFIG>
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/copy-webui.cmake"
+        COMMENT "Embedding WebUI into AU bundle")
 endif()
 
 # ==============================================================================
@@ -281,6 +285,8 @@ if(BUILD_TESTING)
         Tests/test_StemCapture.cpp
         Tests/test_SetlistStore.cpp
         Tests/test_SongStore.cpp
+        Tests/test_SongCapture.cpp
+        Tests/test_SongAudioStore.cpp
         Tests/test_EditorWindowMath.cpp
         # Production sources under test. Kept deliberately minimal so the
         # test target never pulls in WebView2, the plugin host, or the
@@ -297,6 +303,7 @@ if(BUILD_TESTING)
         Source/TakeRecorder.cpp
         Source/Looper.cpp
         Source/Resampler.cpp
+        Source/SongAudioStore.cpp
         Source/RestoreSelfHeal.cpp
         Source/StemCapture.cpp
         Source/SetlistStore.cpp

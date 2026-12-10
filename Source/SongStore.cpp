@@ -1,6 +1,7 @@
 #include "SongStore.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace
 {
@@ -15,6 +16,8 @@ constexpr int maxLyricsChars  = 2000;
 constexpr int maxSymbolChars  = 12;
 constexpr int maxChordName    = 40;
 constexpr int maxIdChars      = 32;
+constexpr int maxTakeIdChars  = 32;
+constexpr int maxTakeFileChars = 160;
 
 constexpr int allowedBars[] = { 1, 2, 4, 8, 12, 16 };
 
@@ -66,14 +69,14 @@ bool isIdChar (juce::juce_wchar c)
         || c == '_' || c == '-';
 }
 
-juce::String sanitiseId (const juce::String& raw)
+juce::String sanitiseId (const juce::String& raw, int maxChars = maxIdChars)
 {
     juce::String result;
     for (auto c : raw)
     {
         if (isIdChar (c))
             result += c;
-        if (result.length() >= maxIdChars)
+        if (result.length() >= maxChars)
             break;
     }
     return result;
@@ -115,11 +118,69 @@ float sanitiseRecordedBpm (float bpm)
     return juce::jlimit (20.0f, 300.0f, bpm);
 }
 
+// A take file is a relative WAV under the song folder. Absolute paths, `..`
+// and path separators other than `/` are rejected here; SongAudioStore also
+// checks the resolved path with File::isAChildOf before any disk access.
+bool isSafeTakeFile (const juce::String& file)
+{
+    if (file.isEmpty() || file.length() > maxTakeFileChars
+        || file.contains ("..") || file.startsWith ("/")
+        || file.contains ("\\") || file.contains (":"))
+        return false;
+    if (! file.startsWith ("takes/") || ! file.endsWithIgnoreCase (".wav"))
+        return false;
+    for (auto c : file)
+        if (! (isIdChar (c) || c == '/' || c == '.'))
+            return false;
+    return true;
+}
+
+std::vector<SongTake> sanitiseTakes (const std::vector<SongTake>& takes)
+{
+    std::vector<SongTake> result;
+    std::vector<juce::String> ids;
+
+    for (const auto& take : takes)
+    {
+        if (static_cast<int> (result.size()) >= SongStore::maxTakesPerSection)
+            break;
+        if (take.lengthSamples <= 0 || take.sampleRate <= 0.0 || ! isSafeTakeFile (take.file))
+            continue;
+
+        SongTake entry;
+        entry.id = sanitiseId (take.id, maxTakeIdChars);
+        if (entry.id.isEmpty() || containsId (ids, entry.id))
+        {
+            int n = 1;
+            do
+            {
+                entry.id = "t" + juce::String (n++);
+            }
+            while (containsId (ids, entry.id));
+        }
+        ids.push_back (entry.id);
+
+        entry.file = take.file;
+        entry.lengthSamples = juce::jlimit (static_cast<int64_t> (1),
+                                            static_cast<int64_t> (10000000000LL),
+                                            take.lengthSamples);
+        entry.sampleRate = juce::jlimit (8000.0, 192000.0, take.sampleRate);
+        entry.bars = clampInt (take.bars, 1, 16);
+        entry.recordedBpm = sanitiseRecordedBpm (take.recordedBpm);
+        entry.sourceSnippetId = take.sourceSnippetId > 0 ? take.sourceSnippetId : 0;
+        entry.createdAt = take.createdAt.toMilliseconds() > 0
+            ? take.createdAt : juce::Time::getCurrentTime();
+        result.push_back (std::move (entry));
+    }
+
+    return result;
+}
 // One song, fully sanitised. `usedSectionIds` is mutated so a deterministic
 // fallback ("s1", "s2", …) never collides with a valid earlier id.
 Song sanitiseSong (const Song& input)
 {
     Song song;
+    song.version = 2;
     song.id = sanitiseId (input.id);
     song.name = trimmedTo (input.name, maxNameChars);
     song.keyRoot = clampInt (input.keyRoot, 0, 11);
@@ -176,6 +237,21 @@ Song sanitiseSong (const Song& input)
         entry.snippetId = section.snippetId > 0 ? section.snippetId : 0;
         entry.recordedBpm = sanitiseRecordedBpm (section.recordedBpm);
         entry.recordedBars = clampInt (section.recordedBars, 0, 16);
+        entry.takes = sanitiseTakes (section.takes);
+        entry.activeTakeId = sanitiseId (section.activeTakeId, maxTakeIdChars);
+
+        if (! entry.takes.empty())
+        {
+            const bool found = std::any_of (entry.takes.begin(), entry.takes.end(),
+                                            [&entry] (const SongTake& t)
+                                            { return t.id == entry.activeTakeId; });
+            if (! found)
+                entry.activeTakeId = entry.takes.front().id;
+        }
+        else
+        {
+            entry.activeTakeId.clear();
+        }
 
         song.sections.push_back (std::move (entry));
     }
@@ -227,6 +303,89 @@ const Song* SongStore::find (const juce::String& id) const
         if (song.id == id)
             return &song;
     return nullptr;
+}
+
+const Song* SongStore::findSanitised (const juce::String& rawId) const
+{
+    return find (sanitiseId (rawId));
+}
+
+Song SongStore::mergeFrontendDocument (const Song& incoming, const Song* stored)
+{
+    Song merged = incoming;
+
+    if (stored == nullptr)
+    {
+        // A brand-new song can never arrive with audio.
+        for (auto& section : merged.sections)
+        {
+            section.takes.clear();
+            section.activeTakeId.clear();
+        }
+        return merged;
+    }
+
+    std::vector<SongSection> result;
+    result.reserve (incoming.sections.size() + stored->sections.size());
+
+    for (const auto& section : incoming.sections)
+    {
+        const SongSection* existing = nullptr;
+        for (const auto& candidate : stored->sections)
+            if (candidate.id == section.id)
+            {
+                existing = &candidate;
+                break;
+            }
+
+        if (existing != nullptr)
+        {
+            SongSection copy = section;
+            copy.takes = existing->takes;
+            copy.activeTakeId = existing->activeTakeId;
+            result.push_back (std::move (copy));
+            continue;
+        }
+
+        // Unknown to the store: a new section. If the incoming copy carries
+        // takes it is a stale copy of a section that was deleted while the
+        // save was in flight; drop it rather than resurrecting the audio.
+        if (! section.takes.empty())
+            continue;
+
+        SongSection copy = section;
+        copy.activeTakeId.clear();
+        result.push_back (std::move (copy));
+    }
+
+    // A stored section the incoming document does not know yet (an add or
+    // duplicate save still in flight) is kept, after its stored predecessor
+    // when that is present so the order stays sensible.
+    for (size_t storedIndex = 0; storedIndex < stored->sections.size(); ++storedIndex)
+    {
+        const auto& section = stored->sections[storedIndex];
+        const bool present = std::any_of (result.begin(), result.end(),
+                                          [&section] (const SongSection& s) { return s.id == section.id; });
+        if (present)
+            continue;
+
+        size_t insertAt = 0;
+        for (size_t previous = storedIndex; previous > 0; --previous)
+        {
+            const auto& predecessor = stored->sections[previous - 1];
+            const auto found = std::find_if (result.begin(), result.end(),
+                                             [&predecessor] (const SongSection& s) { return s.id == predecessor.id; });
+            if (found != result.end())
+            {
+                insertAt = static_cast<size_t> (std::distance (result.begin(), found)) + 1;
+                break;
+            }
+        }
+        result.insert (result.begin() + static_cast<std::ptrdiff_t> (insertAt), section);
+    }
+
+    merged.sections = std::move (result);
+    return merged;
 }
 
 bool SongStore::upsert (const Song& input)
@@ -293,7 +452,6 @@ bool SongStore::prune (const std::vector<int>& validSnippetIds)
 
     return changed;
 }
-
 juce::String SongStore::toJson() const
 {
     juce::Array<juce::var> arr;
@@ -301,7 +459,7 @@ juce::String SongStore::toJson() const
     for (const auto& song : songs)
     {
         auto* obj = new juce::DynamicObject();
-        obj->setProperty ("version", 1);
+        obj->setProperty ("version", 2);
         obj->setProperty ("id", song.id);
         obj->setProperty ("name", song.name);
         obj->setProperty ("keyRoot", song.keyRoot);
@@ -333,6 +491,24 @@ juce::String SongStore::toJson() const
             sectionObj->setProperty ("snippetId", section.snippetId);
             sectionObj->setProperty ("recordedBpm", static_cast<double> (section.recordedBpm));
             sectionObj->setProperty ("recordedBars", section.recordedBars);
+
+            juce::Array<juce::var> takes;
+            for (const auto& take : section.takes)
+            {
+                auto* takeObj = new juce::DynamicObject();
+                takeObj->setProperty ("id", take.id);
+                takeObj->setProperty ("file", take.file);
+                takeObj->setProperty ("lengthSamples", static_cast<double> (take.lengthSamples));
+                takeObj->setProperty ("sampleRate", take.sampleRate);
+                takeObj->setProperty ("bars", take.bars);
+                takeObj->setProperty ("recordedBpm", static_cast<double> (take.recordedBpm));
+                takeObj->setProperty ("sourceSnippetId", take.sourceSnippetId);
+                takeObj->setProperty ("createdAt", take.createdAt.toISO8601 (true));
+                takes.add (juce::var (takeObj));
+            }
+            sectionObj->setProperty ("takes", juce::var (takes));
+            sectionObj->setProperty ("activeTakeId", section.activeTakeId);
+
             sections.add (juce::var (sectionObj));
         }
 
@@ -366,6 +542,7 @@ void SongStore::fromJson (const juce::String& json)
             continue;
 
         Song song;
+        song.version = readInt (*obj, "version", 1);
         song.id = readString (*obj, "id");
         song.name = readString (*obj, "name");
         song.keyRoot = readInt (*obj, "keyRoot", 0);
@@ -391,6 +568,30 @@ void SongStore::fromJson (const juce::String& json)
                 section.snippetId = readInt (*sectionObj, "snippetId", 0);
                 section.recordedBpm = static_cast<float> (readDouble (*sectionObj, "recordedBpm", 0.0));
                 section.recordedBars = readInt (*sectionObj, "recordedBars", 0);
+                section.activeTakeId = readString (*sectionObj, "activeTakeId");
+
+                if (const auto* takes = sectionObj->getProperty ("takes").getArray())
+                {
+                    for (const auto& takeValue : *takes)
+                    {
+                        const auto* takeObj = takeValue.getDynamicObject();
+                        if (takeObj == nullptr)
+                            continue;
+
+                        SongTake take;
+                        take.id = readString (*takeObj, "id");
+                        take.file = readString (*takeObj, "file");
+                        take.lengthSamples = static_cast<int64_t> (readDouble (*takeObj, "lengthSamples", 0.0));
+                        take.sampleRate = readDouble (*takeObj, "sampleRate", 0.0);
+                        take.bars = readInt (*takeObj, "bars", 0);
+                        take.recordedBpm = static_cast<float> (readDouble (*takeObj, "recordedBpm", 0.0));
+                        take.sourceSnippetId = readInt (*takeObj, "sourceSnippetId", 0);
+                        const auto createdAt = readString (*takeObj, "createdAt");
+                        if (createdAt.isNotEmpty())
+                            take.createdAt = juce::Time::fromISO8601 (createdAt);
+                        section.takes.push_back (std::move (take));
+                    }
+                }
 
                 if (const auto* chords = sectionObj->getProperty ("chords").getArray())
                 {

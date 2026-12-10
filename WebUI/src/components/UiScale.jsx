@@ -18,18 +18,18 @@ import UiZoomControl from "./UiZoomControl";
 // element becomes the containing block for `position: fixed` descendants
 // (so the splash and the notification toast are portaled to <body>).
 //
-// Zoom (0060): the default is Fit (min(width/960, height/700), exactly the
+// Zoom (0060): the default is Fit (min(width/1140, height/830), exactly the
 // old behaviour). A manual zoom is absolute — 100% means the design surface
-// at its real 960 CSS px width — so the percentage means the same thing at
+// at its real 1140 CSS px width — so the percentage means the same thing at
 // any window size. Below Fit the surface is centred and shows more vertical
 // content; above Fit .ui-scroll scrolls in both directions. The zoom and
 // maximise controls live outside the transformed content so they stay
 // reachable and constant-size at every zoom level.
 const DESIGN_WIDTH = 960;
-const DESIGN_HEIGHT = 700;
+const DESIGN_HEIGHT = 620;
 
 const ZOOM_STORAGE_KEY = "blueprinter.uiZoom";
-const ZOOM_MIN = 50;
+const ZOOM_MIN = 40;
 const ZOOM_MAX = 300;
 const ZOOM_STEP = 10;
 
@@ -181,17 +181,15 @@ export default function UiScale({ children }) {
     };
   }, [stepZoom, fitZoom]);
 
-  const fitScale = Math.min(viewport.width / DESIGN_WIDTH, viewport.height / DESIGN_HEIGHT) || 1;
+  // Fit stays at crisp 1:1 (100%) whenever the window is at least DESIGN_WIDTH
+  // x DESIGN_HEIGHT so maximising expands the DAW panes to fill 100% of the
+  // screen instead of magnifying the UI. Smaller windows scale down smoothly.
+  const fitScale = Math.min(1, viewport.width / DESIGN_WIDTH, viewport.height / DESIGN_HEIGHT) || 1;
   const isFit = zoom === "fit";
   const scale = isFit ? fitScale : zoom / 100;
 
-  // Fit uses the extra width: the surface is at least the design width and
-  // otherwise fills the viewport, so a wide (or maximised) window gets more
-  // columns/chain cards instead of paper gutters. Manual zoom stays absolute
-  // — a 960-wide surface, centred or scrolled.
-  const layoutWidth = isFit
-    ? Math.max(DESIGN_WIDTH, viewport.width / scale)
-    : DESIGN_WIDTH;
+  const layoutWidth = Math.max(DESIGN_WIDTH, viewport.width / scale);
+  const layoutHeight = Math.max(DESIGN_HEIGHT, viewport.height / scale);
   const offsetX = Math.max(0, (viewport.width - layoutWidth * scale) / 2);
   const effectivePercent = Math.round(scale * 100);
 
@@ -203,12 +201,12 @@ export default function UiScale({ children }) {
   return (
     <UiScaleContext.Provider value={contextValue}>
       <div className="ui-viewport">
-        <div className="ui-scroll" ref={scrollRef}>
+        <div className={`ui-scroll ${isFit ? "is-fit" : ""}`.trim()} ref={scrollRef}>
           <div
             className="ui-scaled"
             style={{
               width: `${Math.max(viewport.width, layoutWidth * scale)}px`,
-              height: `${contentHeight * scale}px`,
+              height: `${Math.max(viewport.height, Math.max(contentHeight, layoutHeight) * scale)}px`,
             }}
           >
             <div
@@ -216,13 +214,8 @@ export default function UiScale({ children }) {
               ref={contentRef}
               style={{
                 width: `${layoutWidth}px`,
-                // minHeight is in the content's own coordinate space, so
-                // dividing by the scale renders to exactly the viewport
-                // height — keeps short content filling the window (viewport
-                // units are not used: the content is transformed, not
-                // reflowed). Zooming out therefore shows more vertical
-                // content instead of stretching the app.
-                minHeight: `${viewport.height / scale}px`,
+                height: `${layoutHeight}px`,
+                minHeight: `${layoutHeight}px`,
                 transform: `translateX(${offsetX}px) scale(${scale})`,
               }}
             >
