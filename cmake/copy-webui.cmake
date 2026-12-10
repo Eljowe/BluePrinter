@@ -4,6 +4,7 @@
 #   cmake -DSRC=<path/to/WebUI/dist> -DDST=<target/dest> -DCONFIG=<Debug|Release> -P cmake/copy-webui.cmake
 
 if(EXISTS "${SRC}/index.html")
+    file(REMOVE_RECURSE "${DST}")
     file(MAKE_DIRECTORY "${DST}")
     file(COPY "${SRC}/" DESTINATION "${DST}")
 elseif(CONFIG STREQUAL "Release")

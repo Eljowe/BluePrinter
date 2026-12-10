@@ -404,12 +404,13 @@ private:
     float splashPhase = 0.0f;
 
     // Standalone borderless startup splash popup: while booting / restoring
-    // plugins in standalone mode, temporarily hide the OS title bar and shrink
-    // the window to the 500x236 boot plate, then expand back to the saved
-    // workstation size with native chrome once ready.
+    // plugins in standalone mode, collapse the JUCE DocumentWindow title bar
+    // (never calling setUsingNativeTitleBar or setResizable, which recreate
+    // the Win32 HWND and orphan WebView2) and shrink to the 500x264 boot
+    // plate, then restore the title bar (with allButtons including Maximise)
+    // and saved workstation size once ready.
     bool splashWindowArmed = false;
     bool splashWindowMode  = false;
-    bool savedUsingNativeTitleBar = true;
     int savedTitleBarHeight = 26;
     int splashRestoreWidth  = designWidth;
     int splashRestoreHeight = designHeight;

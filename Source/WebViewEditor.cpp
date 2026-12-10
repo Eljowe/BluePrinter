@@ -1350,16 +1350,15 @@ BluePrinterWebViewEditor::BluePrinterWebViewEditor(BluePrinterAudioProcessor& p)
 
     startTimerHz (audioProcessor.transportTimerHz);
 
-    // No OS/host resize border and no built-in corner: the WebUI draws its
-    // own Neural-DSP-style grip in the bottom-right (ResizeHandle.jsx) which
-    // sends frontendResizeEditor. The constrainer still encodes the locked
-    // aspect ratio + size limits that handleResizeEditor clamps to.
+    // Standalone gets a native resizable OS window (with the native Windows
+    // Maximize button) from initial window creation so StandaloneFilterWindow
+    // never needs to recreate its HWND later (recreating the HWND would orphan
+    // the WinWebView2 controller). In DAW hosts, keep the corner grip.
     setResizeLimits (minDesignWidth, minDesignHeight, maxDesignWidth, maxDesignHeight);
+    const bool isStandalone = juce::JUCEApplicationBase::isStandaloneApp();
     if (auto* constrainer = getConstrainer())
-        constrainer->setFixedAspectRatio (designAspect);
-    // After setResizeLimits (which sets resizableByHost true), so the
-    // standalone window has no draggable border — the grip is the only way.
-    setResizable (false, false);
+        constrainer->setFixedAspectRatio (isStandalone ? 0.0 : designAspect);
+    setResizable (isStandalone, false);
 
     auto savedWidth = audioProcessor.getSavedEditorWidth();
     if (savedWidth <= 0)
@@ -1576,8 +1575,7 @@ void BluePrinterWebViewEditor::enterSplashWindowMode()
         return;
 
     splashWindowArmed = false;
-    savedUsingNativeTitleBar = window->isUsingNativeTitleBar();
-    savedTitleBarHeight      = window->getTitleBarHeight();
+    savedTitleBarHeight = window->getTitleBarHeight();
 
     auto& displays = juce::Desktop::getInstance().getDisplays();
     const auto* display = displays.getDisplayForRect (window->getScreenBounds());
@@ -1598,8 +1596,9 @@ void BluePrinterWebViewEditor::enterSplashWindowMode()
         wc->setFixedAspectRatio (0.0);
     }
 
+    // Collapse JUCE's title bar without calling setUsingNativeTitleBar() or
+    // setResizable(): both recreate the Win32 HWND, which orphans WebView2.
     applyingWindowLayout = true;
-    window->setUsingNativeTitleBar (false);
     window->setTitleBarHeight (0);
     setSize (splashW, splashH);
     window->setContentComponentSize (splashW, splashH);
@@ -1630,10 +1629,8 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
         display = displays.getPrimaryDisplay();
 
     applyingWindowLayout = true;
-    window->setUsingNativeTitleBar (savedUsingNativeTitleBar);
-    window->setTitleBarHeight (savedTitleBarHeight);
+    window->setTitleBarHeight (savedTitleBarHeight > 0 ? savedTitleBarHeight : 26);
     window->setTitleBarButtonsRequired (juce::DocumentWindow::allButtons, false);
-    window->setResizable (true, false);
     relaxEditorSizeLimits();
     if (auto* wc = window->getConstrainer())
     {
@@ -1653,6 +1650,7 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
                                     area.getCentreY() - window->getHeight() / 2);
         window->setTopLeftPosition (x, y);
     }
+    webView.setBounds (getLocalBounds());
     applyingWindowLayout = false;
     editorSizePersistPending = false;
 }

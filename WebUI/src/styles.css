@@ -8219,25 +8219,47 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
    ============================================================ */
 
 .daw-workspace {
-  grid-template-columns: minmax(0, 1fr) 6px var(--daw-library-width, 320px);
+  grid-template-columns: minmax(0, 1fr) 8px var(--daw-library-width, 320px);
 }
 
-.daw-workspace.is-resizing-library {
-  cursor: col-resize;
-  user-select: none;
+.daw-record-pane,
+.daw-library-rail {
+  scrollbar-gutter: stable;
 }
 
-.daw-workspace.is-resizing-fx {
-  cursor: row-resize;
-  user-select: none;
+.daw-workspace.is-resizing-library,
+.daw-workspace.is-resizing-library * {
+  cursor: col-resize !important;
+  user-select: none !important;
+}
+
+.daw-workspace.is-resizing-fx,
+.daw-workspace.is-resizing-fx * {
+  cursor: row-resize !important;
+  user-select: none !important;
+}
+
+.daw-workspace.is-resizing-library .daw-main,
+.daw-workspace.is-resizing-library .daw-library-rail,
+.daw-workspace.is-resizing-fx .daw-record-pane,
+.daw-workspace.is-resizing-fx .daw-fx-dock,
+.daw-workspace.is-resizing-fx .daw-library-rail {
+  pointer-events: none;
 }
 
 .daw-splitter {
   position: relative;
+  z-index: 20;
   background: var(--line-soft);
   flex-shrink: 0;
   touch-action: none;
   transition: background 0.08s linear;
+}
+
+.daw-splitter::before {
+  content: "";
+  position: absolute;
+  inset: 0;
 }
 
 .daw-splitter::after {
@@ -8247,11 +8269,26 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
   transition: background 0.08s linear;
 }
 
+.daw-splitter:hover,
+.daw-splitter.is-active {
+  background: var(--accent-soft);
+}
+
+.daw-splitter:hover::after,
+.daw-splitter.is-active::after {
+  background: var(--accent);
+}
+
 .daw-splitter--v {
-  width: 6px;
+  width: 8px;
   cursor: col-resize;
   border-left: 1px solid var(--line);
   border-right: 1px solid var(--line-soft);
+}
+
+.daw-splitter--v::before {
+  left: -3px;
+  right: -3px;
 }
 
 .daw-splitter--v::after {
@@ -8263,11 +8300,16 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
 }
 
 .daw-splitter--h {
-  height: 6px;
+  height: 8px;
   width: 100%;
   cursor: row-resize;
   border-top: 1px solid var(--line);
   border-bottom: 1px solid var(--line-soft);
+}
+
+.daw-splitter--h::before {
+  top: -3px;
+  bottom: -3px;
 }
 
 .daw-splitter--h::after {

@@ -53,8 +53,9 @@ CloseApplicationsFilter=BluePrinter.exe
 Name: "desktopicon"; Description: "Create a &desktop shortcut"; GroupDescription: "Additional icons:"; Flags: unchecked
 
 [Files]
-; VST3 bundle -> the folder every DAW scans.
-Source: "{#SourcePath}..\build\BluePrinter_artefacts\Release\VST3\BluePrinter.vst3"; DestDir: "{commoncf}\VST3"; Flags: ignoreversion recursesubdirs createallsubdirs
+; VST3 bundle -> the folder every DAW scans. Copy the full bundle directory
+; (binary + moduleinfo.json + Contents\Resources\WebUI\dist) with `\*`.
+Source: "{#SourcePath}..\build\BluePrinter_artefacts\Release\VST3\BluePrinter.vst3\*"; DestDir: "{commoncf}\VST3\BluePrinter.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
 ; Standalone + WebUI must stay side by side: WebViewEditor walks up from
 ; the exe looking for WebUI/dist/index.html.
 Source: "{#SourcePath}..\build\BluePrinter_artefacts\Release\Standalone\BluePrinter.exe"; DestDir: "{app}"; Flags: ignoreversion

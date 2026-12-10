@@ -315,59 +315,140 @@ export default function App() {
   };
 
   const beginLibraryResize = (event) => {
+    if (event.button !== 0) return;
     event.preventDefault();
+    const target = event.currentTarget;
+    const workspaceEl = target.closest(".daw-workspace");
     const startX = event.clientX;
     const startWidth = libraryWidth;
     const currentScale = scale || 1;
+    const workspaceWidth = workspaceEl
+      ? workspaceEl.getBoundingClientRect().width / currentScale
+      : 1200;
+    const maxWidth = Math.max(220, Math.min(560, Math.round(workspaceWidth - 380)));
+
+    let latestWidth = startWidth;
+    let rafId = 0;
+
     setDraggingSplit("library");
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    document.body.style.cursor = "col-resize";
+    target.setPointerCapture?.(event.pointerId);
+
+    const applyLive = () => {
+      rafId = 0;
+      if (workspaceEl) {
+        workspaceEl.style.setProperty("--daw-library-width", `${latestWidth}px`);
+      }
+    };
 
     const onMove = (moveEvent) => {
       const dx = (startX - moveEvent.clientX) / currentScale;
-      setLibraryWidth(Math.max(190, Math.min(560, Math.round(startWidth + dx))));
+      const next = Math.max(200, Math.min(maxWidth, Math.round(startWidth + dx)));
+      if (next === latestWidth) return;
+      latestWidth = next;
+      if (!rafId) rafId = window.requestAnimationFrame(applyLive);
     };
-    const onUp = (upEvent) => {
-      const dx = (startX - upEvent.clientX) / currentScale;
-      const next = Math.max(190, Math.min(560, Math.round(startWidth + dx)));
-      setLibraryWidth(next);
-      persistSplit("bp:libraryWidth", next);
+
+    const finish = (endEvent) => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (endEvent && typeof endEvent.clientX === "number") {
+        const dx = (startX - endEvent.clientX) / currentScale;
+        latestWidth = Math.max(200, Math.min(maxWidth, Math.round(startWidth + dx)));
+      }
+      if (workspaceEl) {
+        workspaceEl.style.setProperty("--daw-library-width", `${latestWidth}px`);
+      }
+      setLibraryWidth(latestWidth);
+      persistSplit("bp:libraryWidth", latestWidth);
       setDraggingSplit(null);
+      document.body.style.cursor = "";
+      if (endEvent?.pointerId != null && target.hasPointerCapture?.(endEvent.pointerId)) {
+        target.releasePointerCapture(endEvent.pointerId);
+      }
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      target.removeEventListener("lostpointercapture", finish);
     };
+
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    target.addEventListener("lostpointercapture", finish);
   };
 
   const beginFxResize = (event) => {
+    if (event.button !== 0) return;
     event.preventDefault();
-    const startY = event.clientY;
-    const dockEl = event.currentTarget.nextElementSibling;
-    const measured = dockEl ? Math.round(dockEl.getBoundingClientRect().height / (scale || 1)) : 260;
-    const startHeight = fxHeight ?? measured;
+    const target = event.currentTarget;
+    const mainEl = target.closest(".daw-main");
+    const dockEl = target.nextElementSibling;
     const currentScale = scale || 1;
+    const startY = event.clientY;
+    const measured = dockEl ? Math.round(dockEl.getBoundingClientRect().height / currentScale) : 260;
+    const startHeight = fxHeight ?? measured;
+    const mainHeight = mainEl
+      ? mainEl.getBoundingClientRect().height / currentScale
+      : 720;
+    const maxHeight = Math.max(140, Math.min(540, Math.round(mainHeight - 160)));
+
+    let latestHeight = startHeight;
+    let rafId = 0;
+
     setDraggingSplit("fx");
-    event.currentTarget.setPointerCapture?.(event.pointerId);
+    document.body.style.cursor = "row-resize";
+    target.setPointerCapture?.(event.pointerId);
+
+    // Ensure custom-height mode is active immediately when dragging from auto-fit.
+    if (fxHeight == null) setFxHeight(startHeight);
+
+    const applyLive = () => {
+      rafId = 0;
+      if (dockEl) {
+        dockEl.style.height = `${latestHeight}px`;
+      }
+    };
 
     const onMove = (moveEvent) => {
       const dy = (startY - moveEvent.clientY) / currentScale;
-      setFxHeight(Math.max(88, Math.min(540, Math.round(startHeight + dy))));
+      const next = Math.max(88, Math.min(maxHeight, Math.round(startHeight + dy)));
+      if (next === latestHeight) return;
+      latestHeight = next;
+      if (!rafId) rafId = window.requestAnimationFrame(applyLive);
     };
-    const onUp = (upEvent) => {
-      const dy = (startY - upEvent.clientY) / currentScale;
-      const next = Math.max(88, Math.min(540, Math.round(startHeight + dy)));
-      setFxHeight(next);
-      persistSplit("bp:fxHeight", next);
+
+    const finish = (endEvent) => {
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      if (endEvent && typeof endEvent.clientY === "number") {
+        const dy = (startY - endEvent.clientY) / currentScale;
+        latestHeight = Math.max(88, Math.min(maxHeight, Math.round(startHeight + dy)));
+      }
+      if (dockEl) {
+        dockEl.style.height = `${latestHeight}px`;
+      }
+      setFxHeight(latestHeight);
+      persistSplit("bp:fxHeight", latestHeight);
       setDraggingSplit(null);
+      document.body.style.cursor = "";
+      if (endEvent?.pointerId != null && target.hasPointerCapture?.(endEvent.pointerId)) {
+        target.releasePointerCapture(endEvent.pointerId);
+      }
       window.removeEventListener("pointermove", onMove);
-      window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
+      window.removeEventListener("pointerup", finish);
+      window.removeEventListener("pointercancel", finish);
+      target.removeEventListener("lostpointercapture", finish);
     };
+
     window.addEventListener("pointermove", onMove);
-    window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointerup", finish);
+    window.addEventListener("pointercancel", finish);
+    target.addEventListener("lostpointercapture", finish);
   };
   const [practice, setPractice] = useState(readInitialPractice);
   // Session-only chord scratchpad (0058). Nothing is written to localStorage
