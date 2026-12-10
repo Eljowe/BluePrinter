@@ -9505,3 +9505,22 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
     padding: 16px 20px;
   }
 }
+
+
+/* Keep per-chain Presets popover anchored flush inside its FX rack card
+   instead of overflowing off the left edge of the leftmost chain card. */
+.fx-strip-head {
+  position: relative;
+}
+
+.fx-strip-head .fx-presets {
+  position: static;
+}
+
+.fx-strip-head .fx-presets-panel {
+  left: 6px;
+  right: 6px;
+  top: calc(100% + 4px);
+  width: auto;
+  min-width: 210px;
+}

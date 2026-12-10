@@ -39,36 +39,48 @@ public:
 };
 
 // Windows-style Maximise / Restore title-bar button (single square when
-// restored, overlapping double square when maximised). Listens to the
-// DocumentWindow's minimise button so it repositions synchronously the instant
-// DocumentWindow::resized() moves its native buttons — never lagging, jumping,
-// or falling off-screen across repeated maximise/restore toggles.
+// restored, overlapping double square when maximised). Anchors to the
+// DocumentWindow's Close button so the right-hand cluster always stays in
+// standard Windows order: [ Minimise ] [ Maximise ] [ Close ].
 class TitleBarMaximiseButton : public juce::Button,
                                private juce::ComponentListener
 {
 public:
-    explicit TitleBarMaximiseButton (juce::Button* anchorButton)
-        : juce::Button ("Maximise"), anchor (anchorButton)
+    TitleBarMaximiseButton (juce::Button* closeBtn, juce::Button* minBtn)
+        : juce::Button ("Maximise"), closeButton (closeBtn), minimiseButton (minBtn)
     {
         setMouseCursor (juce::MouseCursor::PointingHandCursor);
-        if (anchor != nullptr)
-            anchor->addComponentListener (this);
+        if (closeButton != nullptr)
+            closeButton->addComponentListener (this);
+        if (minimiseButton != nullptr)
+            minimiseButton->addComponentListener (this);
     }
 
     ~TitleBarMaximiseButton() override
     {
-        if (anchor != nullptr)
-            anchor->removeComponentListener (this);
+        if (closeButton != nullptr)
+            closeButton->removeComponentListener (this);
+        if (minimiseButton != nullptr)
+            minimiseButton->removeComponentListener (this);
     }
 
     void syncToAnchor()
     {
-        if (anchor == nullptr)
+        if (syncing || closeButton == nullptr)
             return;
 
-        const auto b = anchor->getBounds();
-        if (b.getWidth() > 0 && b.getHeight() > 0)
-            setBounds (b.translated (-b.getWidth() - 2, 0));
+        const auto cb = closeButton->getBounds();
+        if (cb.getWidth() <= 0 || cb.getHeight() <= 0)
+            return;
+
+        syncing = true;
+        const int step = cb.getWidth() + 2;
+        // Middle slot: immediately left of Close.
+        setBounds (cb.translated (-step, 0));
+        // Leftmost slot: immediately left of Maximise.
+        if (minimiseButton != nullptr)
+            minimiseButton->setBounds (cb.translated (-2 * step, 0));
+        syncing = false;
     }
 
     void paintButton (juce::Graphics& g, bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override
@@ -124,7 +136,9 @@ private:
         syncToAnchor();
     }
 
-    juce::Component::SafePointer<juce::Button> anchor;
+    juce::Component::SafePointer<juce::Button> closeButton;
+    juce::Component::SafePointer<juce::Button> minimiseButton;
+    bool syncing = false;
 };
 
 juce::String getMimeTypeForExtension(const juce::String& extension)
@@ -1741,10 +1755,8 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
     // the DocumentWindow title bar.
     if (titleBarMaximiseButton == nullptr)
     {
-        auto* anchor = window->getMinimiseButton() != nullptr
-            ? window->getMinimiseButton()
-            : window->getCloseButton();
-        titleBarMaximiseButton = std::make_unique<TitleBarMaximiseButton> (anchor);
+        titleBarMaximiseButton = std::make_unique<TitleBarMaximiseButton> (
+            window->getCloseButton(), window->getMinimiseButton());
         titleBarMaximiseButton->setTooltip ("Maximise");
         titleBarMaximiseButton->setToggleState (maximised, juce::dontSendNotification);
         titleBarMaximiseButton->onClick = [safe = juce::Component::SafePointer<BluePrinterWebViewEditor> (this)]
