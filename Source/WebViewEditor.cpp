@@ -1350,7 +1350,7 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                      .withWinWebView2Options (juce::WebBrowserComponent::Options::WinWebView2{}
                                                   .withUserDataFolder (userDataFolder)
                                                   .withStatusBarDisabled()
-                                                  .withBackgroundColour (juce::Colour (0xfff1eee6))
+                                                  .withBackgroundColour (juce::Colour (0xff161615))
                                                   .withAdditionalBrowserArguments (juce::String::fromUTF8 ("--allow-no-sandbox-job --disable-gpu")));
    #endif
 
@@ -1548,19 +1548,20 @@ void BluePrinterWebViewEditor::revealWebView()
 }
 
 // Native startup splash, matching the React SplashScreen's framed Studio Boot
-// Plate (warm paper, 1px ink frame, 4-color Swiss/Braun zone stripe, cobalt
-// progress sweep). It paints while WebView2 cold-starts — before React mounts.
+// Plate in Studio Dark Mode (charcoal, 1px frame, 4-color Swiss/Braun zone
+// stripe, cobalt progress sweep). Paints while WebView2 cold-starts.
 void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
 {
-    const auto paper   = juce::Colour (0xffefece4);
-    const auto panel   = juce::Colour (0xfffaf9f5);
-    const auto ink     = juce::Colour (0xff141413);
-    const auto ink3    = juce::Colour (0xff64635c);
-    const auto lineSft = juce::Colour (0xffd4cfc2);
-    const auto cobalt  = juce::Colour (0xff0033ff);
-    const auto crimson = juce::Colour (0xffd91e18);
-    const auto teal    = juce::Colour (0xff0f766e);
-    const auto ochre   = juce::Colour (0xffb45309);
+    const auto paper   = juce::Colour (0xff161615);
+    const auto panel   = juce::Colour (0xff1d1d1b);
+    const auto ink     = juce::Colour (0xfff3f1eb);
+    const auto ink3    = juce::Colour (0xff9a988e);
+    const auto lineSft = juce::Colour (0xff2f2f2b);
+    const auto frame   = juce::Colour (0xff3a3a34);
+    const auto cobalt  = juce::Colour (0xff3b6dff);
+    const auto crimson = juce::Colour (0xffef4444);
+    const auto teal    = juce::Colour (0xff14b8a6);
+    const auto ochre   = juce::Colour (0xfff59e0b);
 
     const auto bounds = getLocalBounds().toFloat();
     g.fillAll (paper);
@@ -1575,7 +1576,7 @@ void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
 
     if (! compactPopup)
     {
-        g.setColour (ink);
+        g.setColour (juce::Colour (0xff0a0a09));
         g.fillRect (card.translated (4.0f, 4.0f));
     }
 
@@ -1597,7 +1598,7 @@ void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
     g.setColour (ochre);
     g.fillRect (zoneBar);
 
-    g.setColour (ink);
+    g.setColour (lineSft);
     g.fillRect (card.removeFromTop (1.0f));
 
     // Header band: BLUEPRINTER left, TAKE · LOOP · SONG right.
@@ -1610,7 +1611,8 @@ void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
     g.drawText ("BLUEPRINTER", headerInner, juce::Justification::centredLeft, false);
     g.setColour (ink3);
     g.setFont (juce::Font (juce::FontOptions (10.5f).withStyle ("Bold")));
-    g.drawText ("TAKE  ·  LOOP  ·  SONG", headerInner, juce::Justification::centredRight, false);
+    g.drawText (juce::String::fromUTF8 ("TAKE  \xc2\xb7  LOOP  \xc2\xb7  SONG"),
+                headerInner, juce::Justification::centredRight, false);
 
     g.setColour (lineSft);
     g.fillRect (card.removeFromTop (1.0f));
@@ -1626,7 +1628,7 @@ void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
     auto rule = footerInner.removeFromTop (8.0f);
     g.setColour (panel);
     g.fillRect (rule);
-    g.setColour (ink);
+    g.setColour (frame);
     g.drawRect (rule, 1.0f);
 
     auto track = rule.reduced (1.0f);
@@ -1663,7 +1665,7 @@ void BluePrinterWebViewEditor::drawStartupSplash (juce::Graphics& g)
                                   juce::jmin (500.0f, bounds.getWidth() - 48.0f),
                                   juce::jmin (236.0f, bounds.getHeight() - 48.0f))
               .withCentre (bounds.getCentre());
-    g.setColour (ink);
+    g.setColour (frame);
     g.drawRect (outerFrame, 1.0f);
 }
 
