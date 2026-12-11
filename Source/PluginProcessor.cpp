@@ -5618,16 +5618,39 @@ void BluePrinterAudioProcessor::timerCallback()
     // messages to fire safely before the next plugin is created.
     if (pendingPluginLoads.load (std::memory_order_acquire) == 0 && ! restoreActive)
     {
-        // Kick the NEXT pending slot's load off first. addPluginAsync
-        // posts the createInstance to the plugin UI apartment and
-        // returns immediately, so its heavy instantiation overlaps with
-        // the previous slot's setStateInformation below on this (main)
-        // thread — two distinct plugin instances on two distinct
-        // threads — instead of running strictly back-to-back. This hides
-        // every saved-state apply behind the next plugin's load, leaving
-        // only the LAST slot's state poke exposed as the restore tail.
-        // The state poke itself is applied one message-loop turn after
-        // its plugin finished loading (see below).
+        // Apply the previous slot's saved state FIRST — strictly serialized,
+        // NEVER overlapped with the next slot's createPluginInstance on the
+        // apartment thread. Overlapping setStateInformation (main thread) with
+        // createPluginInstance (apartment thread) entered the exact same VST3
+        // DLL concurrently when the same plugin (e.g. Archetype Cory Wong X)
+        // was hosted on two different chains, causing a heap fault in ntdll /
+        // USER32. Returning after applying the state also leaves an idle pump
+        // gap before the next plugin instantiates.
+        if (pendingStateApply != nullptr)
+        {
+            auto apply = std::move (pendingStateApply);
+            if (auto* chain = getChainById (apply->chainId))
+            {
+                if (auto* plugin = chain->getPlugin (apply->slotIndex))
+                {
+                    BluePrinterAudioProcessor::setCrashOp ("restoring plugin state (setStateInformation)",
+                                                           plugin->getName().toRawUTF8());
+                    plugin->setStateInformation (apply->state.getData(),
+                                                 static_cast<int> (apply->state.getSize()));
+                    BluePrinterAudioProcessor::setCrashOp ("no chain operation in progress");
+                }
+            }
+            // Brief settle gap so the apartment thread can drain any USER32 /
+            // internal timer messages queued by setStateInformation before the
+            // next plugin instantiates (critical when a second instance of the
+            // same VST3 DLL is next in another chain).
+            nextPluginLoadAfterMs = juce::Time::currentTimeMillis() + 250;
+            return;
+        }
+
+        if (juce::Time::currentTimeMillis() < nextPluginLoadAfterMs)
+            return;
+
         PluginChain* target = nullptr;
         for (auto& chain : chains)
         {
@@ -5719,14 +5742,6 @@ void BluePrinterAudioProcessor::timerCallback()
                         // with a heap fault (Neural DSP "X" amp sims).
                         // One idle loop turn puts the pump between the
                         // window's creation and the state poke.
-                        // Self-healing mode (a previous launch crashed
-                        // mid-restore) skips the saved blobs. Bypass is
-                        // BluePrinter's own per-slot audio-routing flag,
-                        // not the plugin's state — a slot saved bypassed
-                        // still holds a state worth restoring, and
-                        // skipping it made every bypassed slot come back
-                        // in DEFAULTS every launch (the X amp sims'
-                        // "state lost on close" wipe).
                         if (slot.stateBase64.isNotEmpty()
                             && ! vst3Library.getSkipStateRestore())
                         {
@@ -5735,37 +5750,16 @@ void BluePrinterAudioProcessor::timerCallback()
                                 pendingStateApply = std::make_unique<PendingStateApply> (
                                     PendingStateApply { chainId, slotIndex, std::move (stateData) });
                         }
+                        else
+                        {
+                            // Even without a state blob, give the apartment a
+                            // short settle window before instantiating another
+                            // plugin (e.g. a second instance of the same DLL).
+                            nextPluginLoadAfterMs = juce::Time::currentTimeMillis() + 250;
+                        }
 
                         listeners.call ([](Listener& l) { l.pluginChainChanged(); });
                     });
-            }
-        }
-
-        // Apply the previous slot's saved state now — one message-loop
-        // turn after its plugin finished loading (the load callback
-        // queued it into pendingStateApply), never inside the load
-        // callback. The gap lets the plugin's queued window messages be
-        // dispatched by the normal pump first: dispatching them
-        // reentrantly from inside setStateInformation killed some
-        // plugins (Neural DSP "X" amp sims — heap fault in the first
-        // instance's window proc). It runs on the main thread, NOT the
-        // plugin's apartment, so the apartment keeps pumping the
-        // plugin's windows during the poke while this thread blocks.
-        // With the next slot's load already started above, the poke
-        // overlaps that load on the apartment thread instead of
-        // stalling the whole restore.
-        if (pendingStateApply != nullptr)
-        {
-            auto apply = std::move (pendingStateApply);
-            if (auto* chain = getChainById (apply->chainId))
-            {
-                if (auto* plugin = chain->getPlugin (apply->slotIndex))
-                {
-                    BluePrinterAudioProcessor::setCrashOp ("restoring plugin state (setStateInformation)",
-                                                           plugin->getName().toRawUTF8());
-                    plugin->setStateInformation (apply->state.getData(),
-                                                 static_cast<int> (apply->state.getSize()));
-                }
             }
         }
     }

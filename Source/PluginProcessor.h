@@ -1375,6 +1375,12 @@ private:
         juce::MemoryBlock state;
     };
     std::unique_ptr<PendingStateApply> pendingStateApply;
+    // Earliest timestamp (ms) before starting the next deferred plugin load.
+    // Used to give the plugin UI apartment a brief idle settle window after a
+    // plugin's state is applied so shared-DLL instances (e.g. two Neural DSP
+    // "X" instances on separate chains) don't collide in internal USER32/iLok
+    // initialization. Message-thread only.
+    int64_t nextPluginLoadAfterMs = 0;
 
     // Applies a saved chain bundle: the library config, chain construction and
     // id de-duplication live in ChainStatePersistence; this method wraps them
