@@ -9535,3 +9535,27 @@ html[data-theme="dark"] .snippet-waveform[data-has-color="true"] {
   background: color-mix(in srgb, var(--snippet-accent) 18%, var(--panel-2));
   border-color: color-mix(in srgb, var(--snippet-accent) 55%, var(--line));
 }
+
+/* Single vertical scroll in FX chains: the dock and horizontal chain strip
+   never scroll vertically; each chain card pins its header/routing/mix and
+   scrolls only its own plugin slot list (.fx-strip-slots-wrap). */
+.daw-fx-dock:not(.is-collapsed) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.daw-fx-dock .fx-chain {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.daw-fx-dock .fx-chain-panels {
+  overflow-x: auto;
+  overflow-y: hidden;
+  min-height: 0;
+}
+
+.daw-fx-dock .fx-chain-panel {
+  min-height: 0;
+}
