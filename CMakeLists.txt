@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(BluePrinter VERSION 1.2.0)
+project(BluePrinter VERSION 1.3.0)
 
 # CMake 4.x normalizes install() DESTINATION paths; with this policy set,
 # backslashes in -DBLUEPRINTER_VST3_DIR="C:\Users\...\VST3" are treated as
@@ -73,7 +73,9 @@ target_sources(BluePrinter PRIVATE
     Source/SongAudioStore.cpp
     Source/ChainStatePersistence.cpp
     Source/MidiControllerMap.cpp
-    Source/LiveRig.cpp)
+    Source/LiveRig.cpp
+    Source/StepSequencer.cpp
+    Source/MultiTrackLooper.cpp)
 
 target_include_directories(BluePrinter PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR})
@@ -292,6 +294,8 @@ if(BUILD_TESTING)
         Tests/test_EditorWindowMath.cpp
         Tests/test_MidiControllerMap.cpp
         Tests/test_LiveRig.cpp
+        Tests/test_StepSequencer.cpp
+        Tests/test_MultiTrackLooper.cpp
         # Production sources under test. Kept deliberately minimal so the
         # test target never pulls in WebView2, the plugin host, or the
         # audio device layer.
@@ -313,7 +317,9 @@ if(BUILD_TESTING)
         Source/SetlistStore.cpp
         Source/SongStore.cpp
         Source/MidiControllerMap.cpp
-        Source/LiveRig.cpp)
+        Source/LiveRig.cpp
+        Source/StepSequencer.cpp
+        Source/MultiTrackLooper.cpp)
 
     juce_generate_juce_header(BluePrinterTests)
 

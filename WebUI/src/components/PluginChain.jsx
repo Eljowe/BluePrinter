@@ -331,6 +331,7 @@ function ChainPanel({
   chain,
   name,
   inputs,
+  outputChannelOffset,
   wantsMidi,
   recordOnCapture,
   volume,
@@ -344,6 +345,7 @@ function ChainPanel({
   openEditors,
   scanning,
   inputChannels,
+  outputChannels,
   levels,
   onAdd,
   onPickFile,
@@ -413,6 +415,10 @@ function ChainPanel({
     emit(FRONTEND_EVENTS.setChainInputs, { chain, inputs: sortedNumbers([...set]) });
   };
 
+  const changeOutputOffset = (offset) => {
+    emit(FRONTEND_EVENTS.setChainOutput, { chain, outputOffset: Number(offset) || 0 });
+  };
+
   const toggleMidiChannel = (ch) => {
     const set = new Set(midiChannels);
     if (set.has(ch)) set.delete(ch);
@@ -432,7 +438,19 @@ function ChainPanel({
     if (trimmed && trimmed !== name) emit(FRONTEND_EVENTS.renameChain, { chain, name: trimmed });
   };
 
-  const channelCount = Math.min(Math.max(1, Number(inputChannels) || 1), 8);
+  const channelCount = Math.min(Math.max(1, Number(inputChannels) || 1), 32);
+  const outChannelCount = Math.min(Math.max(1, Number(outputChannels) || 2), 32);
+  const outputPairs = [];
+  for (let off = 0; off < outChannelCount; off += 2) {
+    const end = Math.min(off + 2, outChannelCount);
+    outputPairs.push({
+      offset: off,
+      label: end > off + 1 ? `${off + 1}-${end}` : `${off + 1}`,
+    });
+  }
+  const activeOutputOffset = outputPairs.some((p) => p.offset === outputChannelOffset)
+    ? outputChannelOffset
+    : 0;
   const midiCount = midiChannels.length;
 
   const inputLabel = inputs.length === 0
@@ -519,6 +537,21 @@ function ChainPanel({
               </button>
             ))}
           </div>
+          {outputPairs.length > 1 ? (
+            <label className="fx-output-select-wrap" title="Hardware output pair for this chain's monitor signal (captures always print to stereo)">
+              <span className="fx-input-checks-label">Out</span>
+              <select
+                className="fx-output-select"
+                value={activeOutputOffset}
+                onChange={(e) => changeOutputOffset(Number(e.target.value))}
+                aria-label="Chain output channels"
+              >
+                {outputPairs.map((pair) => (
+                  <option key={pair.offset} value={pair.offset}>{pair.label}</option>
+                ))}
+              </select>
+            </label>
+          ) : null}
           <button
             type="button"
             className={`fx-chip-btn ${wantsMidi ? "is-on" : ""}`}
@@ -744,6 +777,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
   // chainLevels (from the 30 Hz transport push) carries the live meters:
   //   [{ chain, level, peak }, ...]
   const chains = Array.isArray(chainState?.chains) ? chainState.chains : [];
+  const outputChannels = Math.max(1, Number(chainState?.outputChannels) || 2);
   const available = Array.isArray(availablePlugins) ? availablePlugins : [];
   const openEditors = Array.isArray(chainState?.openEditors) ? chainState.openEditors : [];
   const levels = Array.isArray(chainLevels) ? chainLevels : [];
@@ -860,6 +894,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
                   chain={chain.id}
                   name={chain.name}
                   inputs={Array.isArray(chain.inputs) ? chain.inputs : [0, 1]}
+                  outputChannelOffset={Number(chain.outputChannelOffset) || 0}
                   wantsMidi={chain.wantsMidi !== false}
                   recordOnCapture={chain.recordOnCapture !== false}
                   volume={Number.isFinite(Number(chain.volume)) ? Number(chain.volume) : 0}
@@ -873,6 +908,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
                   openEditors={openEditors}
                   scanning={scanning}
                   inputChannels={inputChannels}
+                  outputChannels={outputChannels}
                   levels={levels.find((l) => l && l.chain === chain.id)}
                   onPickFile={makeAddHandlers(chain.id).onPickFile}
                   onAdd={makeAddHandlers(chain.id).onAdd}

@@ -185,3 +185,21 @@ BP_TEST (MidiSendQueue_programChangeUsesOwnMailboxAndClamps)
     BP_CHECK_EQ (static_cast<int> (e.data[1]), 42);
     BP_CHECK (! queue.popProgramChange (e));
 }
+
+BP_TEST (MidiSendQueue_notesPreserveFifoOrder)
+{
+    MidiSendQueue queue;
+    BP_CHECK (queue.pushNote (0x90, 36, 120));
+    BP_CHECK (queue.pushNote (0x80, 36, 0));
+
+    MidiSendQueue::Event ev;
+    BP_CHECK (queue.popNote (ev));
+    BP_CHECK_EQ (static_cast<int> (ev.size), 3);
+    BP_CHECK_EQ (static_cast<int> (ev.data[0]), 0x90);
+    BP_CHECK_EQ (static_cast<int> (ev.data[1]), 36);
+    BP_CHECK_EQ (static_cast<int> (ev.data[2]), 120);
+
+    BP_CHECK (queue.popNote (ev));
+    BP_CHECK_EQ (static_cast<int> (ev.data[0]), 0x80);
+    BP_CHECK (! queue.popNote (ev));
+}

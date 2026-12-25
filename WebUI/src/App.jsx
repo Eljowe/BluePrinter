@@ -14,6 +14,7 @@ import { PluginManager } from "./components/PluginManager";
 import { Looper } from "./components/Looper";
 import { Song } from "./components/Song";
 import { StageMode } from "./components/StageMode";
+import { JamMode } from "./components/JamMode";
 import { SplashScreen } from "./components/SplashScreen";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { BACKEND_EVENTS, FRONTEND_EVENTS, emit, getInitialData, subscribe } from "./bridge";
@@ -285,6 +286,8 @@ export default function App() {
   const toggleTheme = () => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
 
   const [recordingMode, setRecordingMode] = useState(readInitialRecordingMode);
+  // "studio" | "jam" | "stage"
+  const [workspaceMode, setWorkspaceMode] = useState("studio");
   const { scale = 1 } = useUiScale() ?? {};
   const [fxCollapsed, setFxCollapsed] = useState(readInitialFxCollapsed);
   const [libraryWidth, setLibraryWidth] = useState(() => {
@@ -547,7 +550,7 @@ export default function App() {
       && el.closest("button, a, [role='button'], [role='tab'], [role='switch'], [role='slider']"));
 
     const onKeyDown = (e) => {
-      if (e.defaultPrevented) return;
+      if (e.defaultPrevented || workspaceMode !== "studio") return;
 
       const editable = isEditable(e.target) || isEditable(document.activeElement);
 
@@ -632,6 +635,7 @@ export default function App() {
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [
+    workspaceMode,
     recordingMode,
     transport.recording,
     transport.preRollActive,
@@ -1296,7 +1300,6 @@ export default function App() {
     importDroppedFiles(event.dataTransfer?.files);
   };
 
-  const [stageMode, setStageMode] = useState(false);
   const [liveState, setLiveState] = useState({
     activeRigId: "",
     activeRigName: "",
@@ -1310,26 +1313,111 @@ export default function App() {
     chains: [],
   });
 
+  const [jamState, setJamState] = useState(() => {
+    const emptySteps = (note) => Array.from({ length: 16 }, () => ({
+      active: false, note, velocity: 100, accent: false, gate: 0.5,
+    }));
+    const makeLane = (name, mode, midiChannel, defaultNote) => ({
+      name,
+      mode,
+      targetKind: "chain",
+      targetChainId: "chain0",
+      midiChannel,
+      defaultNote,
+      muted: false,
+      patterns: Array.from({ length: 4 }, () => ({
+        lengthSteps: 16,
+        steps: emptySteps(defaultNote),
+      })),
+    });
+    return {
+      running: false,
+      activePattern: 0,
+      queuedPattern: -1,
+      currentStep: 0,
+      activeSetId: "",
+      activeSetName: "",
+      sequencer: {
+        lanes: [
+          makeLane("Kick", "drum", 1, 36),
+          makeLane("Hat", "drum", 2, 42),
+          makeLane("Perc", "drum", 3, 39),
+          makeLane("Bass", "melodic", 4, 36),
+        ],
+      },
+      loopLanes: ["Bass", "Guitar", "Lead", "Texture"].map((name, index) => ({
+        index, name, state: 0, lengthBars: 4, lengthSamples: 0,
+        muted: false, queued: false, gainDb: 0, level: 0,
+      })),
+      sets: [],
+      chains: [],
+      midiBindings: [],
+      midiLearnAction: "",
+    };
+  });
+
   useEffect(() => {
     const unsubLive = subscribe(BACKEND_EVENTS.liveState, (payload) => {
       if (payload && typeof payload === "object") setLiveState(payload);
     });
+    const unsubJam = subscribe(BACKEND_EVENTS.jamState, (payload) => {
+      if (payload && typeof payload === "object") setJamState(payload);
+    });
     emit(FRONTEND_EVENTS.getLiveState);
-    return unsubLive;
+    emit(FRONTEND_EVENTS.getJamState);
+    return () => {
+      unsubLive();
+      unsubJam();
+    };
   }, []);
 
-  if (stageMode) {
+  if (workspaceMode === "jam") {
+    return (
+      <>
+        <JamMode
+          iconUrl={iconUrl}
+          jamState={jamState}
+          transport={transport}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          tunerOpen={activeTool === "tuner"}
+          onToggleTuner={() => handleToolToggle("tuner", "header")}
+          onCloseTuner={handleToolClose}
+          onTunerReferenceChange={handleTunerReferenceChange}
+          onTunerMonitorMuteChange={handleTunerMonitorMuteChange}
+          onBpmChange={handleBpmChange}
+          onTapTempo={handleTapTempo}
+          onResetClip={handleResetClip}
+          onSwitchWorkspace={setWorkspaceMode}
+        />
+        {createPortal(
+          <Notification
+            notification={notification}
+            onDismiss={handleDismissNotification}
+          />,
+          document.body,
+        )}
+      </>
+    );
+  }
+
+  if (workspaceMode === "stage") {
     return (
       <>
         <StageMode
+          iconUrl={iconUrl}
           liveState={liveState}
           transport={transport}
           songs={songs}
-          onExit={() => setStageMode(false)}
-          onOpenTuner={() => {
-            setStageMode(false);
-            handleToolToggle("tuner", "header");
-          }}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+          tunerOpen={activeTool === "tuner"}
+          onToggleTuner={() => handleToolToggle("tuner", "header")}
+          onCloseTuner={handleToolClose}
+          onTunerReferenceChange={handleTunerReferenceChange}
+          onTunerMonitorMuteChange={handleTunerMonitorMuteChange}
+          onExit={() => setWorkspaceMode("studio")}
+          onSwitchWorkspace={setWorkspaceMode}
           onResetClip={handleResetClip}
         />
         {createPortal(
@@ -1346,10 +1434,40 @@ export default function App() {
   return (
     <main className="app daw-shell">
       <header className="daw-topbar">
-        <div className="app-brand">
-          <img src={iconUrl} alt="BluePrinter logo" className="app-logo" />
-          <div className="app-brand-text">
-            <h1>BluePrinter</h1>
+        <div className="daw-topbar-left">
+          <div className="app-brand">
+            <img src={iconUrl} alt="BluePrinter logo" className="app-logo" />
+            <div className="app-brand-text">
+              <h1>BluePrinter</h1>
+            </div>
+          </div>
+
+          <div className="workspace-mode-switch" role="group" aria-label="Workspace mode">
+            <button
+              type="button"
+              className="workspace-mode-btn is-active"
+              aria-pressed="true"
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              className="workspace-mode-btn"
+              aria-pressed="false"
+              onClick={() => setWorkspaceMode("jam")}
+              title="Switch to Jam Mode for live MIDI clock, 16-step techno sequencer, and 4-lane synced guitar/bass looping"
+            >
+              Jam
+            </button>
+            <button
+              type="button"
+              className="workspace-mode-btn"
+              aria-pressed="false"
+              onClick={() => setWorkspaceMode("stage")}
+              title="Switch to Stage Mode for live performance, scenes, and MIDI footswitch control"
+            >
+              Stage
+            </button>
           </div>
         </div>
 
@@ -1372,14 +1490,6 @@ export default function App() {
         />
 
         <div className="daw-topbar-right">
-          <button
-            type="button"
-            className="btn btn-sm stage-launch-btn"
-            onClick={() => setStageMode(true)}
-            title="Switch to full-screen Stage Mode for live performance, scenes, and MIDI footswitch control"
-          >
-            Stage
-          </button>
           <PracticeTools
             host="header"
             className="header-tools"

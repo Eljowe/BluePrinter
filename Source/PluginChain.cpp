@@ -3,7 +3,58 @@
 #include <algorithm>
 #include <future>
 #include <thread>
+#include "ChainRouting.h"
 #include "PluginProcessor.h"
+
+namespace
+{
+void prepareSlotBuffer (ChainSlot& slot, int samplesPerBlock)
+{
+    if (slot.plugin == nullptr)
+        return;
+    const int neededChannels = juce::jmax (
+        2, juce::jmax (slot.plugin->getTotalNumInputChannels(),
+                       slot.plugin->getTotalNumOutputChannels()));
+    const int neededSamples = juce::jmax (512, samplesPerBlock);
+    slot.slotBuffer.setSize (neededChannels, neededSamples, false, true, true);
+}
+
+void runSlotAdapted (ChainSlot& slot,
+                     juce::AudioBuffer<float>& chainBuf,
+                     juce::MidiBuffer& midi)
+{
+    if (slot.plugin == nullptr)
+        return;
+
+    const int pluginIn   = juce::jmax (0, slot.plugin->getTotalNumInputChannels());
+    const int pluginOut  = juce::jmax (0, slot.plugin->getTotalNumOutputChannels());
+    const int chainCh    = chainBuf.getNumChannels();
+    const int numSamples = chainBuf.getNumSamples();
+
+    // Fast path: plugin I/O matches the chain buffer width exactly (the common
+    // stereo-in/stereo-out case on a stereo interface) — zero copy.
+    if (pluginIn == chainCh && pluginOut == chainCh)
+    {
+        slot.plugin->processBlock (chainBuf, midi);
+        return;
+    }
+
+    const int neededCh = juce::jmax (2, juce::jmax (pluginIn, pluginOut));
+    if (slot.slotBuffer.getNumChannels() >= neededCh
+        && slot.slotBuffer.getNumSamples() >= numSamples)
+    {
+        juce::AudioBuffer<float> view (slot.slotBuffer.getArrayOfWritePointers(),
+                                       neededCh, numSamples);
+        ChainRouting::prepareSlotInput (view, chainBuf, pluginIn, numSamples);
+        slot.plugin->processBlock (view, midi);
+        ChainRouting::commitSlotOutput (chainBuf, view, pluginOut, numSamples);
+        return;
+    }
+
+    // Defensive fallback if a host sent an oversized block before prepare.
+    slot.plugin->processBlock (chainBuf, midi);
+}
+} // namespace
 
 PluginChain::PluginChain (Vst3Library& lib)
     : library (lib)
@@ -69,7 +120,10 @@ void PluginChain::prepareToPlay (double sampleRate, int samplesPerBlock)
     for (auto& slot : slots)
     {
         if (slot->plugin != nullptr)
+        {
+            prepareSlotBuffer (*slot, samplesPerBlock);
             slot->plugin->prepareToPlay (sampleRate, samplesPerBlock);
+        }
     }
 
     prepared = true;
@@ -215,7 +269,7 @@ void PluginChain::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
             }
         }
         for (auto& slot : blockSlots)
-            slot->plugin->processBlock (buffer, controlMidi);
+            runSlotAdapted (*slot, buffer, controlMidi);
     }
     else
     {
@@ -228,7 +282,7 @@ void PluginChain::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
             }
         }
         for (auto& slot : blockSlots)
-            slot->plugin->processBlock (buffer, midi);
+            runSlotAdapted (*slot, buffer, midi);
     }
 }
 
@@ -379,6 +433,7 @@ int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
     slot->plugin = std::move (ownedInstance);
     slot->name = pluginName.isNotEmpty() ? pluginName : vst3File.getFileNameWithoutExtension();
     slot->path = vst3File.getFullPathName();
+    prepareSlotBuffer (*slot, currentBlockSize.load());
 
     {
         const juce::ScopedLock sl (lock);
@@ -442,6 +497,7 @@ int PluginChain::finalizeAsyncLoad (std::unique_ptr<juce::AudioPluginInstance> i
     slot->plugin = std::move (instance);
     slot->name = name.isNotEmpty() ? name : file.getFileNameWithoutExtension();
     slot->path = file.getFullPathName();
+    prepareSlotBuffer (*slot, currentBlockSize.load());
 
     int newIndex = 0;
     {
@@ -790,11 +846,12 @@ juce::var PluginChain::getChainState() const
     obj->setProperty ("id", chainId);
     obj->setProperty ("name", name);
     juce::Array<juce::var> inputArray;
-    const int mask = inputMask.load (std::memory_order_acquire);
-    for (int ch = 0; ch < 8; ++ch)
-        if ((mask & (1 << ch)) != 0)
+    const uint32_t mask = inputMask.load (std::memory_order_acquire);
+    for (int ch = 0; ch < ChainRouting::maxBusChannels; ++ch)
+        if ((mask & (uint32_t (1) << ch)) != 0)
             inputArray.add (ch);
     obj->setProperty ("inputs", inputArray);
+    obj->setProperty ("outputChannelOffset", outputChannelOffset.load (std::memory_order_acquire));
     obj->setProperty ("recordOnCapture", recordOnCapture.load (std::memory_order_acquire));
     obj->setProperty ("volume", volumeDb.load (std::memory_order_acquire));
     obj->setProperty ("muted", muted.load (std::memory_order_acquire));
@@ -850,22 +907,24 @@ void PluginChain::setChainState (const juce::var& state, juce::String& outError)
     {
         if (auto* inputArray = obj->getProperty ("inputs").getArray())
         {
-            int mask = ChainInputNone;
+            uint32_t mask = ChainInputNone;
             for (const auto& v : *inputArray)
             {
                 const int ch = static_cast<int> (v);
-                if (ch >= 0 && ch < 8)
-                    mask |= (1 << ch);
+                if (ch >= 0 && ch < ChainRouting::maxBusChannels)
+                    mask |= (uint32_t (1) << ch);
             }
             inputMask.store (mask, std::memory_order_release);
         }
         else if (obj->getProperty ("inputs").isInt() || obj->getProperty ("inputs").isDouble())
         {
             // Old integer-mask shape, kept for robustness.
-            inputMask.store (static_cast<int> (obj->getProperty ("inputs")),
+            inputMask.store (static_cast<uint32_t> (static_cast<int> (obj->getProperty ("inputs"))),
                              std::memory_order_release);
         }
     }
+    if (obj->hasProperty ("outputChannelOffset"))
+        setOutputChannelOffset (static_cast<int> (obj->getProperty ("outputChannelOffset")));
     if (obj->hasProperty ("recordOnCapture"))
         recordOnCapture.store (static_cast<bool> (obj->getProperty ("recordOnCapture")),
                                std::memory_order_release);

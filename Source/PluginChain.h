@@ -21,18 +21,26 @@ struct ChainSlot
     bool bypassed = false;
     juce::String name;
     juce::String path;
+
+    // Preallocated private scratch buffer sized to
+    // max(2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels())
+    // on the message thread (prepareToPlay / addPlugin / finalizeAsyncLoad).
+    // Allows mono, mono-to-stereo, sidechain (4-in), and multi-out (16/32-out)
+    // VST3 plugins to run safely on any interface width with zero audio-thread
+    // allocations.
+    juce::AudioBuffer<float> slotBuffer;
 };
 
 // Which of the plugin's input channels feed a chain. Bit N = channel N
-// (0..7); the plugin negotiates an input bus of up to 8 channels. Read
-// on the audio thread, so it's stored as a plain int bitmask. Channels
+// (0..31); the plugin negotiates an input bus of up to 32 channels. Read
+// on the audio thread, so it's stored as a uint32_t bitmask. Channels
 // beyond the block's channel count (e.g. "Right" in a mono layout)
 // receive silence.
-enum ChainInputBits : int
+enum ChainInputBits : uint32_t
 {
-    ChainInputNone  = 0,
-    ChainInputLeft  = 1,
-    ChainInputRight = 2,
+    ChainInputNone  = 0u,
+    ChainInputLeft  = 1u,
+    ChainInputRight = 2u,
     ChainInputBoth  = ChainInputLeft | ChainInputRight
 };
 
@@ -94,13 +102,27 @@ public:
     void setName (const juce::String& newName) { name = newName; }
 
     // Which input channels feed this chain (ChainInputBits mask).
-    // Bit N selects input channel N (0..7). Set on the message thread,
+    // Bit N selects input channel N (0..31). Set on the message thread,
     // read on the audio thread.
-    void setInputMask (int mask) { inputMask.store (mask); }
-    int getInputMask() const { return inputMask.load (std::memory_order_acquire); }
+    void setInputMask (uint32_t mask) { inputMask.store (mask, std::memory_order_release); }
+    uint32_t getInputMask() const { return inputMask.load (std::memory_order_acquire); }
     bool acceptsInputChannel (int channel) const
     {
-        return (inputMask.load (std::memory_order_acquire) & (1 << channel)) != 0;
+        if (channel < 0 || channel >= 32)
+            return false;
+        return (inputMask.load (std::memory_order_acquire) & (uint32_t (1) << channel)) != 0;
+    }
+
+    // Starting hardware output channel index for monitor summing (0 = Out 1-2,
+    // 2 = Out 3-4, etc.). Falls back to 0 at runtime if the current device has
+    // fewer outputs. Does not affect recordingMixBuffer (always stereo 0-1).
+    void setOutputChannelOffset (int offset)
+    {
+        outputChannelOffset.store (juce::jlimit (0, 30, offset), std::memory_order_release);
+    }
+    int getOutputChannelOffset() const
+    {
+        return outputChannelOffset.load (std::memory_order_acquire);
     }
 
     // Whether this chain's output is included in take/loop captures.
@@ -480,8 +502,9 @@ private:
     // filter (audio-thread reads).
     juce::String chainId;
     juce::String name;
-    std::atomic<int>     inputMask { ChainInputBoth };
-    std::atomic<bool>    recordOnCapture { true };
+    std::atomic<uint32_t> inputMask { ChainInputBoth };
+    std::atomic<int>      outputChannelOffset { 0 };
+    std::atomic<bool>     recordOnCapture { true };
     std::atomic<float>   volumeDb { 0.0f };
     std::atomic<bool>    muted { false };
     std::atomic<bool>    inputMuted { false };

@@ -1,4 +1,5 @@
 #include "WebViewEditor.h"
+#include "ChainRouting.h"
 #include "EditorWindowMath.h"
 #include "PluginChain.h"
 #include "Vst3Library.h"
@@ -887,6 +888,161 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             if (auto* obj = data.getDynamicObject())
                 processor.setActiveLiveSongIndex (static_cast<int> (obj->getProperty ("index")));
         })
+        // Jam Mode (0074).
+        .withEventListener(BluePrinterWebViewEditor::frontendGetJamStateEvent, [owner](juce::var)
+        {
+            if (owner != nullptr)
+                owner->emitJamStateToFrontend();
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetRunningEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.setJamRunning (static_cast<bool> (obj->getProperty ("enabled")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamQueuePatternEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamQueuePattern (static_cast<int> (obj->getProperty ("pattern")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamToggleStepEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamToggleStep (static_cast<int> (obj->getProperty ("lane")),
+                                         static_cast<int> (obj->getProperty ("pattern")),
+                                         static_cast<int> (obj->getProperty ("step")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetStepEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamSetStep (static_cast<int> (obj->getProperty ("lane")),
+                                      static_cast<int> (obj->getProperty ("pattern")),
+                                      static_cast<int> (obj->getProperty ("step")),
+                                      static_cast<bool> (obj->getProperty ("active")),
+                                      static_cast<int> (obj->getProperty ("note")),
+                                      obj->hasProperty ("velocity") ? static_cast<int> (obj->getProperty ("velocity")) : 100,
+                                      static_cast<bool> (obj->getProperty ("accent")),
+                                      obj->hasProperty ("gate") ? static_cast<float> (obj->getProperty ("gate")) : 0.5f);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetPatternLengthEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamSetPatternLength (static_cast<int> (obj->getProperty ("lane")),
+                                               static_cast<int> (obj->getProperty ("pattern")),
+                                               static_cast<int> (obj->getProperty ("lengthSteps")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamClearPatternEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamClearPattern (static_cast<int> (obj->getProperty ("lane")),
+                                           static_cast<int> (obj->getProperty ("pattern")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamGeneratePatternEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamGeneratePattern (
+                    static_cast<int> (obj->getProperty ("lane")),
+                    static_cast<int> (obj->getProperty ("pattern")),
+                    obj->getProperty ("kind").toString(),
+                    obj->hasProperty ("note") ? static_cast<int> (obj->getProperty ("note")) : -1,
+                    obj->hasProperty ("pulses") ? static_cast<int> (obj->getProperty ("pulses")) : 5);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetLaneConfigEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamSetLaneConfig (
+                    static_cast<int> (obj->getProperty ("lane")),
+                    obj->getProperty ("name").toString(),
+                    obj->getProperty ("mode").toString(),
+                    obj->getProperty ("targetKind").toString(),
+                    obj->getProperty ("targetChainId").toString(),
+                    obj->hasProperty ("midiChannel") ? static_cast<int> (obj->getProperty ("midiChannel")) : 1,
+                    obj->hasProperty ("defaultNote") ? static_cast<int> (obj->getProperty ("defaultNote")) : 36);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetLaneMutedEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamSetLaneMuted (static_cast<int> (obj->getProperty ("lane")),
+                                           static_cast<bool> (obj->getProperty ("muted")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopRecordEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopRecord (static_cast<int> (obj->getProperty ("lane")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopPlayToggleEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopPlayToggle (static_cast<int> (obj->getProperty ("lane")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopSetBarsEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopSetBars (static_cast<int> (obj->getProperty ("lane")),
+                                          static_cast<int> (obj->getProperty ("bars")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopSetMutedEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopSetMuted (static_cast<int> (obj->getProperty ("lane")),
+                                           static_cast<bool> (obj->getProperty ("muted")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopSetGainDbEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopSetGainDb (static_cast<int> (obj->getProperty ("lane")),
+                                            static_cast<float> (obj->getProperty ("gainDb")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopClearEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopClear (static_cast<int> (obj->getProperty ("lane")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSaveSetEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                juce::String outId, outErr;
+                if (processor.saveJamSet (obj->getProperty ("name").toString(),
+                                          obj->getProperty ("id").toString(), outId, outErr))
+                {
+                    if (owner != nullptr)
+                        owner->sendNotification ("Saved Jam Set.", "info");
+                }
+                else if (owner != nullptr && outErr.isNotEmpty())
+                {
+                    owner->sendNotification (outErr, "error");
+                }
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoadSetEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                juce::String outErr;
+                if (! processor.loadJamSet (obj->getProperty ("id").toString(), outErr)
+                    && owner != nullptr && outErr.isNotEmpty())
+                    owner->sendNotification (outErr, "error");
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamDeleteSetEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.deleteJamSet (obj->getProperty ("id").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamBounceToLibraryEvent, [&processor, owner](juce::var data)
+        {
+            const juce::String name = data.isObject() ? data.getProperty ("name", "").toString() : juce::String();
+            juce::String outErr;
+            if (processor.bounceJamToLibrary (name, outErr))
+            {
+                if (owner != nullptr)
+                    owner->sendNotification ("Bounced Jam loops to Library.", "info");
+            }
+            else if (owner != nullptr && outErr.isNotEmpty())
+            {
+                owner->sendNotification (outErr, "warning");
+            }
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendImportAudioEvent, [owner](juce::var)
         {
             if (owner != nullptr)
@@ -1380,6 +1536,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
         {
             if (owner != nullptr)
                 owner->handleSetChainInputs (data);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendSetChainOutputEvent, [owner](juce::var data)
+        {
+            if (owner != nullptr)
+                owner->handleSetChainOutput (data);
         })
         .withEventListener(BluePrinterWebViewEditor::frontendSetChainRecordEvent, [owner](juce::var data)
         {
@@ -2098,12 +2259,18 @@ void BluePrinterWebViewEditor::timerCallback()
     // changes getTotalNumInputChannels() with no chain mutation, and the
     // per-chain input chips must follow it.
     const int currentInputChannels = audioProcessor.getTotalNumInputChannels();
-    if (currentInputChannels != lastInputChannels)
+    const int currentOutputChannels = audioProcessor.getTotalNumOutputChannels();
+    if (currentInputChannels != lastInputChannels || currentOutputChannels != lastOutputChannels)
         chainUpdatePending.store (true, std::memory_order_release);
     lastInputChannels = currentInputChannels;
+    lastOutputChannels = currentOutputChannels;
 
     if (chainUpdatePending.exchange(false, std::memory_order_acq_rel))
         emitVst3ChainSnapshot();
+
+    if (jamStateUpdatePending.exchange (false, std::memory_order_acq_rel)
+        || audioProcessor.isJamRunning())
+        emitJamStateToFrontend();
 
     // Drive the VST3 scan one file at a time on the message thread so
     // the VST3 module is only touched from the right thread.
@@ -2148,6 +2315,17 @@ void BluePrinterWebViewEditor::emitLiveStateToFrontend()
 {
     webView.emitEventIfBrowserIsVisible (juce::Identifier (backendLiveStateEvent),
                                          audioProcessor.getLiveStateSnapshot());
+}
+
+void BluePrinterWebViewEditor::jamStateChanged()
+{
+    jamStateUpdatePending.store (true, std::memory_order_release);
+}
+
+void BluePrinterWebViewEditor::emitJamStateToFrontend()
+{
+    webView.emitEventIfBrowserIsVisible (juce::Identifier (backendJamStateEvent),
+                                         audioProcessor.getJamStateSnapshot());
 }
 
 void BluePrinterWebViewEditor::emitParameterSnapshotToFrontend()
@@ -3179,6 +3357,7 @@ void BluePrinterWebViewEditor::emitVst3ChainSnapshot()
     // How many input channels the current bus layout provides — the UI
     // renders that many per-chain input checkboxes.
     obj->setProperty ("inputChannels", audioProcessor.getTotalNumInputChannels());
+    obj->setProperty ("outputChannels", audioProcessor.getTotalNumOutputChannels());
 
     // Every chain. The shape of each chain's state is what
     // PluginChain::getChainState emits — { id, name, inputs, wantsMidi,
@@ -3324,18 +3503,26 @@ void BluePrinterWebViewEditor::handleRenameChain (const juce::var& data)
 void BluePrinterWebViewEditor::handleSetChainInputs (const juce::var& data)
 {
     const auto chainId = getStringProp (data, "chain", {});
-    int mask = ChainInputNone;
+    uint32_t mask = ChainInputNone;
     if (auto* arr = data["inputs"].getArray())
     {
         for (const auto& v : *arr)
         {
             const int ch = static_cast<int> (v);
-            if (ch >= 0 && ch < 8)
-                mask |= (1 << ch);
+            if (ch >= 0 && ch < ChainRouting::maxBusChannels)
+                mask |= (uint32_t (1) << ch);
         }
     }
     if (chainId.isNotEmpty())
         audioProcessor.setChainInputs (chainId, mask);
+}
+
+void BluePrinterWebViewEditor::handleSetChainOutput (const juce::var& data)
+{
+    const auto chainId = getStringProp (data, "chain", {});
+    const int outputOffset = static_cast<int> (data["outputOffset"]);
+    if (chainId.isNotEmpty())
+        audioProcessor.setChainOutput (chainId, outputOffset);
 }
 
 void BluePrinterWebViewEditor::handleSetChainRecord (const juce::var& data)

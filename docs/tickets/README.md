@@ -188,6 +188,15 @@ still start `needs-triage`.
 | [0071](0071-stage-mode-processor-and-bridge.md) | Stage Mode Phase 2: Processor live-rig orchestration, MIDI Learn and bridge events | in-progress | 0070 |
 | [0072](0072-stage-mode-ui.md) | Stage Mode Phase 3: Full-screen Stage Mode UI (Perform / Edit) | in-progress | 0071 |
 
+### Phase 13 - Jam Mode (Live Techno Groovebox + Synced Multi-Track Looper)
+
+| Ticket | Title | Status | Blocked by |
+| ------ | ----- | ------ | ---------- |
+| [0073](0073-jam-mode-sequencer-and-looper-core.md) | Jam Mode Phase 1: 4-Lane Step Sequencer and 4-Lane Clock-Synced Looper Core | done | - |
+| [0074](0074-jam-mode-processor-and-bridge.md) | Jam Mode Phase 2: Processor Integration, Outbound MIDI Notes, MIDI Learn & Jam Set Store | done | 0073 |
+| [0075](0075-jam-mode-ui.md) | Jam Mode Phase 3: Studio \| Jam \| Stage Workspace UI | done | 0074 |
+| [0076](0076-jam-mode-verification-and-docs.md) | Jam Mode Phase 4: Hardware Smoke Test, Bounce Stems & Documentation | in-progress | 0075 |
+
 0065 is the **plan + record** scope agreed on 2026-11-21: a third Song tab with
 sections, chords, melody notes, per-section loop/take capture and attach, a
 copyable chart and setlist creation. Rehearsal (a click-only transport with a

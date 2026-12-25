@@ -341,6 +341,9 @@ _Avoid_: Message, IPC event
 | Live Rig / Scene / Stompbox model & store (0070) | `Source/LiveRig.h/.cpp` |
 | Universal MIDI footswitch map & Learn (0070) | `Source/MidiControllerMap.h/.cpp` |
 | Full-screen Stage Mode UI (0072) | `WebUI/src/components/StageMode.jsx` |
+| 4-Lane 16-Step Sequencer & Jam Set store (0073/0074) | `Source/StepSequencer.h/.cpp` |
+| 4-Lane clock-synced audio looper (0073/0074) | `Source/MultiTrackLooper.h/.cpp` |
+| Jam Mode groovebox + synced looper UI (0075) | `WebUI/src/components/JamMode.jsx` |
 | React app + components | `WebUI/src/` |
 | Bridge API | `WebUI/src/bridge.js` |
 | Chord scratchpad theory + ranking (0058) | `WebUI/src/chords.js` |

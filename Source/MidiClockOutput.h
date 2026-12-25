@@ -51,6 +51,10 @@ public:
     // Send a 2-byte MIDI Program Change (channel 1..16, program 0..127) to the
     // selected hardware output device (e.g. drum machine pattern change, 0070).
     void sendProgramChange (int channel, int program);
+    // Queue 3-byte Note-On / Note-Off messages (channel 1..16) from the audio
+    // thread for StepSequencer lanes targeting external MIDI hardware (0074).
+    void sendNoteOn  (int channel, int note, int velocity);
+    void sendNoteOff (int channel, int note);
 
 private:
     // Sender thread: drains the queue and performs the real sends.

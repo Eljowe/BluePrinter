@@ -1,0 +1,750 @@
+import { useEffect, useMemo, useState } from "react";
+import { emit, FRONTEND_EVENTS } from "../bridge";
+import { LevelMeter } from "./LevelMeter";
+import { Tuner } from "./Tuner";
+import { IconMoon, IconSun } from "./icons";
+
+const PATTERN_LABELS = ["A", "B", "C", "D"];
+const LOOP_STATE_LABELS = ["EMPTY", "ARMED", "REC", "PLAY", "DUB", "STOP"];
+const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+function formatMidiNote(n) {
+  const clamped = Math.max(0, Math.min(127, Number(n) || 36));
+  const octave = Math.floor(clamped / 12) - 1;
+  return `${NOTE_NAMES[clamped % 12]}${octave}`;
+}
+
+function isEditableTarget(el) {
+  if (!el) return false;
+  const tag = el.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || el.isContentEditable;
+}
+
+function JamMidiPill({ action, bindings, learnAction, showLearn }) {
+  const binding = bindings.find((b) => b.action === action);
+  const learning = learnAction === action;
+  if (!showLearn) {
+    return binding ? <span className="stage-midi-badge">{binding.label}</span> : null;
+  }
+  return (
+    <span className="stage-midi-controls" onClick={(e) => e.stopPropagation()}>
+      {binding ? (
+        <>
+          <span className="stage-midi-badge">{binding.label}</span>
+          <button
+            type="button"
+            className="stage-mini-btn"
+            onClick={() => emit(FRONTEND_EVENTS.liveMidiClearBinding, { action })}
+            title="Clear MIDI binding"
+          >
+            ×
+          </button>
+        </>
+      ) : null}
+      <button
+        type="button"
+        className={`stage-mini-btn ${learning ? "is-learning" : ""}`}
+        onClick={() => {
+          if (learning) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
+          else emit(FRONTEND_EVENTS.liveMidiLearnStart, { action });
+        }}
+      >
+        {learning ? "Press…" : "Learn"}
+      </button>
+    </span>
+  );
+}
+
+export function JamMode({
+  iconUrl,
+  jamState,
+  transport,
+  theme,
+  onToggleTheme,
+  tunerOpen,
+  onToggleTuner,
+  onCloseTuner,
+  onTunerReferenceChange,
+  onTunerMonitorMuteChange,
+  onBpmChange,
+  onTapTempo,
+  onResetClip,
+  onSwitchWorkspace,
+}) {
+  const [stepPage, setStepPage] = useState(0); // 0..3 (16 steps per page)
+  const [showLearn, setShowLearn] = useState(false);
+  const [showSets, setShowSets] = useState(false);
+  const [setNameDraft, setSetNameDraft] = useState("");
+  const [confirmDeleteSetId, setConfirmDeleteSetId] = useState("");
+
+  const running = Boolean(jamState?.running);
+  const activePattern = Number(jamState?.activePattern ?? 0);
+  const queuedPattern = Number(jamState?.queuedPattern ?? -1);
+  const currentStep = Number(jamState?.currentStep ?? 0);
+  const activeSetId = String(jamState?.activeSetId ?? "");
+  const activeSetName = String(jamState?.activeSetName ?? "");
+  const learnAction = String(jamState?.midiLearnAction ?? "");
+  const bindings = Array.isArray(jamState?.midiBindings) ? jamState.midiBindings : [];
+  const chains = Array.isArray(jamState?.chains) ? jamState.chains : [];
+  const loopLanes = Array.isArray(jamState?.loopLanes) ? jamState.loopLanes : [];
+  const sets = Array.isArray(jamState?.sets) ? jamState.sets : [];
+  const seqLanes = Array.isArray(jamState?.sequencer?.lanes) ? jamState.sequencer.lanes : [];
+
+  const chainLevels = useMemo(() => {
+    const map = new Map();
+    for (const c of Array.isArray(transport?.chainLevels) ? transport.chainLevels : []) {
+      const key = c.chain ?? c.id;
+      if (key) map.set(key, c);
+    }
+    return map;
+  }, [transport?.chainLevels]);
+
+  useEffect(() => {
+    emit(FRONTEND_EVENTS.getJamState);
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e) => {
+      if (e.defaultPrevented) return;
+      if (e.key === "Escape") {
+        if (learnAction) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
+        else if (tunerOpen) onCloseTuner?.();
+        else if (showSets) setShowSets(false);
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableTarget(e.target) || isEditableTarget(document.activeElement)) return;
+
+      if (e.key === " ") {
+        e.preventDefault();
+        emit(FRONTEND_EVENTS.jamSetRunning, { enabled: !running });
+      } else if (e.key === "t" || e.key === "T") {
+        e.preventDefault();
+        onToggleTuner?.();
+      } else if (e.key >= "1" && e.key <= "4") {
+        e.preventDefault();
+        emit(FRONTEND_EVENTS.jamLoopRecord, { lane: Number(e.key) - 1 });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [running, learnAction, tunerOpen, showSets, onToggleTuner, onCloseTuner]);
+
+  const bpmDisplay = Math.round(Number(transport?.bpm ?? 124));
+  const pageStart = stepPage * 16;
+
+  return (
+    <main className="app daw-shell jam-shell">
+      <header className="daw-topbar jam-topbar">
+        <div className="daw-topbar-left">
+          <div className="app-brand">
+            <img src={iconUrl} alt="BluePrinter logo" className="app-logo" />
+            <div className="app-brand-text">
+              <h1>BluePrinter</h1>
+            </div>
+          </div>
+
+          <div className="workspace-mode-switch" role="group" aria-label="Workspace mode">
+            <button
+              type="button"
+              className="workspace-mode-btn"
+              aria-pressed="false"
+              onClick={() => onSwitchWorkspace("studio")}
+            >
+              Studio
+            </button>
+            <button
+              type="button"
+              className="workspace-mode-btn is-active"
+              aria-pressed="true"
+            >
+              Jam
+            </button>
+            <button
+              type="button"
+              className="workspace-mode-btn"
+              aria-pressed="false"
+              onClick={() => onSwitchWorkspace("stage")}
+            >
+              Stage
+            </button>
+          </div>
+        </div>
+
+        <div className="jam-clock-bar">
+          <button
+            type="button"
+            className={`jam-play-btn ${running ? "is-running" : ""}`}
+            onClick={() => emit(FRONTEND_EVENTS.jamSetRunning, { enabled: !running })}
+            title="Start/Stop Master MIDI Clock + Sequencer + Synced Looper (Space)"
+          >
+            {running ? "■ STOP" : "▶ START"}
+          </button>
+          <JamMidiPill action="jam:clock" bindings={bindings} learnAction={learnAction} showLearn={showLearn} />
+
+          <div className="jam-bpm-box">
+            <input
+              type="number"
+              className="jam-bpm-input"
+              min={40}
+              max={240}
+              value={bpmDisplay}
+              onChange={(e) => {
+                const v = Number(e.target.value);
+                if (Number.isFinite(v) && v >= 40 && v <= 240) onBpmChange?.(v);
+              }}
+              aria-label="Jam BPM"
+            />
+            <span className="stage-bpm-unit">BPM</span>
+            <button type="button" className="stage-mini-btn" onClick={onTapTempo} title="Tap tempo">
+              Tap
+            </button>
+          </div>
+
+          <div className="jam-beat-leds" aria-hidden="true" title="Current beat">
+            {[0, 1, 2, 3].map((b) => (
+              <span
+                key={b}
+                className={`jam-beat-led ${running && Math.floor((currentStep % 16) / 4) === b ? "is-lit" : ""}`}
+              />
+            ))}
+          </div>
+        </div>
+
+        <div className="daw-topbar-right stage-status-cluster">
+          <div className="stage-meters">
+            <div className="stage-meter-cell">
+              <span className="stage-meter-lbl">IN</span>
+              <LevelMeter
+                label="IN"
+                level={Number(transport?.inputLevel ?? 0)}
+                peak={Number(transport?.inputPeak ?? 0)}
+                clipped={Boolean(transport?.inputClipped)}
+                onResetClip={() => onResetClip?.("input")}
+              />
+            </div>
+            <div className="stage-meter-cell">
+              <span className="stage-meter-lbl">OUT</span>
+              <LevelMeter
+                label="OUT"
+                level={Number(transport?.outputLevel ?? 0)}
+                peak={Number(transport?.outputPeak ?? 0)}
+                clipped={Boolean(transport?.outputClipped)}
+                onResetClip={() => onResetClip?.("output")}
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="header-tool"
+            onClick={() => emit(FRONTEND_EVENTS.jamBounceToLibrary, { name: activeSetName || "Jam Bounce" })}
+            title="Bounce active guitar/bass jam loops to the Snippet Library"
+          >
+            Bounce
+          </button>
+
+          <button
+            type="button"
+            className={`header-tool ${showSets ? "is-open" : ""}`}
+            onClick={() => setShowSets((v) => !v)}
+            aria-pressed={showSets}
+          >
+            Sets
+          </button>
+
+          <button
+            type="button"
+            className={`header-tool ${showLearn ? "is-open" : ""}`}
+            onClick={() => {
+              if (showLearn && learnAction) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
+              setShowLearn((v) => !v);
+            }}
+            aria-pressed={showLearn}
+            title="Show MIDI Footswitch / Controller Learn controls"
+          >
+            MIDI
+          </button>
+
+          <div className="stage-tuner-wrap">
+            <button
+              type="button"
+              className={`header-tool ${tunerOpen ? "is-open" : ""}`}
+              onClick={onToggleTuner}
+              aria-expanded={tunerOpen}
+              title="Toggle tuner (T)"
+            >
+              Tuner
+            </button>
+            {tunerOpen ? (
+              <Tuner
+                transport={transport}
+                onReferenceChange={onTunerReferenceChange}
+                onMonitorMuteChange={onTunerMonitorMuteChange}
+                onClose={onCloseTuner}
+              />
+            ) : null}
+          </div>
+
+          <button
+            type="button"
+            className="header-tool theme-toggle-btn"
+            onClick={onToggleTheme}
+            aria-label={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+            aria-pressed={theme === "dark"}
+          >
+            {theme === "dark" ? <IconSun size={13} /> : <IconMoon size={13} />}
+          </button>
+        </div>
+      </header>
+
+      <div className="jam-body">
+        {/* Optional Jam Sets Drawer */}
+        {showSets ? (
+          <section className="stage-band jam-sets-band" aria-label="Jam Sets">
+            <div className="bp-section-head stage-band-head">
+              <span className="section-index" aria-hidden="true">00</span>
+              <h2 className="bp-section-title">Jam Sets</h2>
+            </div>
+            <div className="stage-rig-save-row">
+              <input
+                type="text"
+                placeholder={activeSetName ? `Set name (default: ${activeSetName})` : "New Jam Set name…"}
+                value={setNameDraft}
+                onChange={(e) => setSetNameDraft(e.target.value)}
+                maxLength={64}
+              />
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => {
+                  const name = setNameDraft.trim() || activeSetName || "Jam Set";
+                  emit(FRONTEND_EVENTS.jamSaveSet, { name, id: activeSetId });
+                  setSetNameDraft("");
+                }}
+              >
+                Save Set
+              </button>
+            </div>
+            {sets.length > 0 ? (
+              <div className="stage-rig-list">
+                {sets.map((s) => (
+                  <div key={s.id} className={`stage-rig-item ${s.id === activeSetId ? "is-active" : ""}`}>
+                    <span className="stage-rig-item-label">
+                      <strong>{s.name}</strong>
+                      <span className="stage-rig-item-counts">{Math.round(s.bpm)} BPM</span>
+                    </span>
+                    <span className="stage-rig-item-actions">
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => emit(FRONTEND_EVENTS.jamLoadSet, { id: s.id })}
+                      >
+                        Load
+                      </button>
+                      {confirmDeleteSetId === s.id ? (
+                        <button
+                          type="button"
+                          className="stage-mini-btn is-danger is-confirm"
+                          onClick={() => {
+                            setConfirmDeleteSetId("");
+                            emit(FRONTEND_EVENTS.jamDeleteSet, { id: s.id });
+                          }}
+                        >
+                          Confirm?
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="stage-mini-btn is-danger"
+                          onClick={() => setConfirmDeleteSetId(s.id)}
+                        >
+                          Delete
+                        </button>
+                      )}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="stage-empty-hint">No saved Jam Sets yet.</p>
+            )}
+          </section>
+        ) : null}
+
+        {/* 01 · Instruments (Unified with FX Chains) */}
+        <section className="stage-band" aria-label="Instruments">
+          <div className="bp-section-head stage-band-head">
+            <span className="section-index" aria-hidden="true">01</span>
+            <h2 className="bp-section-title">Instruments</h2>
+            <span className="stage-rig-meta">Unified with Studio FX Chains — instant mute-drops</span>
+          </div>
+          {chains.length === 0 ? (
+            <p className="stage-empty-hint">
+              No FX chains configured yet — switch to Studio to add hardware or VST3 chains.
+            </p>
+          ) : (
+            <div className="jam-instruments-row">
+              {chains.map((c) => {
+                const lvl = chainLevels.get(c.id);
+                const meterPct = Math.min(100, Math.round(Math.sqrt(Number(lvl?.level ?? 0)) * 100));
+                return (
+                  <div key={c.id} className={`jam-inst-strip ${c.muted ? "is-muted" : ""}`}>
+                    <div className="jam-inst-head">
+                      <span className="stage-chain-name">{c.name}</span>
+                      <span className="stage-chain-flags">{c.wantsMidi ? "MIDI" : "AUDIO"}</span>
+                    </div>
+                    <div className="stage-chain-meter-track">
+                      <div className="stage-chain-meter-fill" style={{ width: `${meterPct}%` }} />
+                    </div>
+                    <div className="jam-inst-controls">
+                      <button
+                        type="button"
+                        className={`stage-mini-btn ${c.muted ? "is-danger is-confirm" : ""}`}
+                        onClick={() => emit(FRONTEND_EVENTS.setChainMute, { chain: c.id, muted: !c.muted })}
+                        title="Instant hard mute"
+                      >
+                        {c.muted ? "MUTED" : "MUTE"}
+                      </button>
+                      <input
+                        type="range"
+                        className="jam-vol-slider"
+                        min={-48}
+                        max={6}
+                        step={0.5}
+                        value={Math.max(-48, Math.min(6, Number(c.volumeDb ?? 0)))}
+                        onChange={(e) => emit(FRONTEND_EVENTS.setChainVolume, {
+                          chain: c.id,
+                          volume: Number(e.target.value),
+                        })}
+                        aria-label={`${c.name} volume`}
+                      />
+                      <JamMidiPill
+                        action={`jam:chainMute:${c.id}`}
+                        bindings={bindings}
+                        learnAction={learnAction}
+                        showLearn={showLearn}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        {/* 02 · 4-Lane 16-Step Sequencer */}
+        <section className="stage-band" aria-label="Step Sequencer">
+          <div className="bp-section-head stage-band-head">
+            <span className="section-index" aria-hidden="true">02</span>
+            <h2 className="bp-section-title">Sequencer</h2>
+
+            <div className="jam-seq-toolbar">
+              <div className="jam-pattern-group" role="group" aria-label="Pattern bank">
+                {PATTERN_LABELS.map((lbl, idx) => (
+                  <span key={lbl} className="jam-pattern-slot">
+                    <button
+                      type="button"
+                      className={`stage-mini-btn ${activePattern === idx ? "is-learning" : ""} ${queuedPattern === idx ? "is-queued" : ""}`}
+                      onClick={() => emit(FRONTEND_EVENTS.jamQueuePattern, { pattern: idx })}
+                      title={`Pattern ${lbl} (queues to next bar while running)`}
+                    >
+                      {lbl}
+                    </button>
+                    <JamMidiPill
+                      action={`jam:pattern:${idx}`}
+                      bindings={bindings}
+                      learnAction={learnAction}
+                      showLearn={showLearn}
+                    />
+                  </span>
+                ))}
+              </div>
+
+              <div className="jam-page-group" role="group" aria-label="Bar page">
+                {[0, 1, 2, 3].map((p) => (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`stage-mini-btn ${stepPage === p ? "is-learning" : ""}`}
+                    onClick={() => setStepPage(p)}
+                  >
+                    Bar {p + 1}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <div className="jam-seq-lanes">
+            {seqLanes.map((lane, laneIdx) => {
+              const pat = lane.patterns?.[activePattern] ?? { lengthSteps: 16, steps: [] };
+              const steps = Array.isArray(pat.steps) ? pat.steps : [];
+              const targetVal = lane.targetKind === "midiOut"
+                ? `midi:${lane.midiChannel}`
+                : `chain:${lane.targetChainId}`;
+
+              return (
+                <div key={laneIdx} className={`jam-seq-lane ${lane.muted ? "is-muted" : ""}`}>
+                  <div className="jam-seq-lane-meta">
+                    <button
+                      type="button"
+                      className={`stage-mini-btn ${lane.muted ? "is-danger is-confirm" : ""}`}
+                      onClick={() => emit(FRONTEND_EVENTS.jamSetLaneMuted, {
+                        lane: laneIdx,
+                        muted: !lane.muted,
+                      })}
+                    >
+                      {lane.muted ? "M" : "ON"}
+                    </button>
+                    <span className="jam-lane-name">{lane.name}</span>
+
+                    <select
+                      className="jam-lane-select"
+                      value={targetVal}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val.startsWith("midi:")) {
+                          emit(FRONTEND_EVENTS.jamSetLaneConfig, {
+                            lane: laneIdx,
+                            name: lane.name,
+                            mode: lane.mode,
+                            targetKind: "midiOut",
+                            targetChainId: lane.targetChainId,
+                            midiChannel: Number(val.slice(5)) || 1,
+                            defaultNote: lane.defaultNote,
+                          });
+                        } else {
+                          emit(FRONTEND_EVENTS.jamSetLaneConfig, {
+                            lane: laneIdx,
+                            name: lane.name,
+                            mode: lane.mode,
+                            targetKind: "chain",
+                            targetChainId: val.slice(6),
+                            midiChannel: lane.midiChannel,
+                            defaultNote: lane.defaultNote,
+                          });
+                        }
+                      }}
+                      aria-label={`${lane.name} target`}
+                    >
+                      {chains.map((c) => (
+                        <option key={c.id} value={`chain:${c.id}`}>VST: {c.name}</option>
+                      ))}
+                      {Array.from({ length: 16 }, (_, ch) => ch + 1).map((ch) => (
+                        <option key={ch} value={`midi:${ch}`}>MIDI Out Ch {ch}</option>
+                      ))}
+                    </select>
+
+                    <button
+                      type="button"
+                      className="stage-mini-btn"
+                      onClick={() => emit(FRONTEND_EVENTS.jamSetLaneConfig, {
+                        lane: laneIdx,
+                        name: lane.name,
+                        mode: lane.mode === "melodic" ? "drum" : "melodic",
+                        targetKind: lane.targetKind,
+                        targetChainId: lane.targetChainId,
+                        midiChannel: lane.midiChannel,
+                        defaultNote: lane.defaultNote,
+                      })}
+                      title="Toggle Drum trigger vs Melodic note mode"
+                    >
+                      {lane.mode === "melodic" ? "Mel" : formatMidiNote(lane.defaultNote)}
+                    </button>
+
+                    <div className="jam-gen-btns">
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                          lane: laneIdx, pattern: activePattern, kind: "fourOnFloor",
+                        })}
+                        title="Fill 4-on-the-floor kick"
+                      >
+                        4/4
+                      </button>
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                          lane: laneIdx, pattern: activePattern, kind: "offbeatHats",
+                        })}
+                        title="Fill offbeat techno hats"
+                      >
+                        Off
+                      </button>
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                          lane: laneIdx, pattern: activePattern, kind: "rollingBass", note: lane.defaultNote,
+                        })}
+                        title="Fill rolling 16th techno bass"
+                      >
+                        Bass
+                      </button>
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                          lane: laneIdx, pattern: activePattern, kind: "euclidean", pulses: 5,
+                        })}
+                        title="Fill 5/16 Euclidean rhythm"
+                      >
+                        Euc
+                      </button>
+                      <button
+                        type="button"
+                        className="stage-mini-btn is-danger"
+                        onClick={() => emit(FRONTEND_EVENTS.jamClearPattern, {
+                          lane: laneIdx, pattern: activePattern,
+                        })}
+                        title="Clear pattern"
+                      >
+                        ×
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="jam-step-grid">
+                    {Array.from({ length: 16 }, (_, i) => {
+                      const stepIdx = pageStart + i;
+                      const st = steps[stepIdx] ?? { active: false, note: lane.defaultNote, accent: false };
+                      const inRange = stepIdx < (pat.lengthSteps || 16);
+                      const isPlayhead = running && (currentStep % (pat.lengthSteps || 16)) === stepIdx;
+                      return (
+                        <button
+                          key={i}
+                          type="button"
+                          disabled={!inRange}
+                          className={`jam-step-cell ${st.active ? "is-on" : ""} ${st.accent ? "is-accent" : ""} ${isPlayhead ? "is-head" : ""} ${i % 4 === 0 ? "is-beat" : ""}`}
+                          onClick={() => emit(FRONTEND_EVENTS.jamToggleStep, {
+                            lane: laneIdx,
+                            pattern: activePattern,
+                            step: stepIdx,
+                          })}
+                          onContextMenu={(e) => {
+                            e.preventDefault();
+                            if (!inRange) return;
+                            const nextNote = ((Number(st.note ?? lane.defaultNote) + 2) % 24) + 36;
+                            emit(FRONTEND_EVENTS.jamSetStep, {
+                              lane: laneIdx,
+                              pattern: activePattern,
+                              step: stepIdx,
+                              active: true,
+                              note: nextNote,
+                              velocity: st.velocity ?? 100,
+                              accent: !st.accent,
+                              gate: st.gate ?? 0.5,
+                            });
+                          }}
+                          title={`Step ${stepIdx + 1}${st.active ? ` · ${formatMidiNote(st.note)}` : ""} (right-click to accent/shift note)`}
+                        >
+                          {lane.mode === "melodic" && st.active ? formatMidiNote(st.note) : ""}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* 03 · 4-Lane Synced Guitar / Bass Looper */}
+        <section className="stage-band" aria-label="Synced Guitar and Bass Looper">
+          <div className="bp-section-head stage-band-head">
+            <span className="section-index" aria-hidden="true">03</span>
+            <h2 className="bp-section-title">Synced Looper</h2>
+            <span className="stage-rig-meta">Keys 1–4 arm/overdub on next bar · Mute is instant</span>
+          </div>
+          <div className="jam-looper-grid">
+            {loopLanes.map((lane) => {
+              const stIdx = Number(lane.state ?? 0);
+              const label = LOOP_STATE_LABELS[stIdx] || "EMPTY";
+              const isRec = stIdx === 1 || stIdx === 2 || stIdx === 4;
+              const isPlay = stIdx === 3;
+              const meterPct = Math.min(100, Math.round(Math.sqrt(Number(lane.level ?? 0)) * 100));
+
+              return (
+                <div
+                  key={lane.index}
+                  className={`jam-loop-pad ${isRec ? "is-rec" : ""} ${isPlay ? "is-play" : ""} ${lane.queued ? "is-queued" : ""}`}
+                >
+                  <div className="jam-loop-head">
+                    <span className="stage-pad-num">{String(lane.index + 1).padStart(2, "0")}</span>
+                    <span className="jam-loop-name">{lane.name}</span>
+                    <select
+                      className="jam-bars-select"
+                      value={Number(lane.lengthBars ?? 4)}
+                      onChange={(e) => emit(FRONTEND_EVENTS.jamLoopSetBars, {
+                        lane: lane.index,
+                        bars: Number(e.target.value),
+                      })}
+                      aria-label={`${lane.name} length in bars`}
+                    >
+                      {[1, 2, 4, 8, 16].map((b) => (
+                        <option key={b} value={b}>{b} bar{b > 1 ? "s" : ""}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    className={`jam-loop-trigger ${isRec ? "is-rec" : ""} ${isPlay ? "is-play" : ""}`}
+                    onClick={() => emit(FRONTEND_EVENTS.jamLoopRecord, { lane: lane.index })}
+                  >
+                    <span className="jam-loop-state">{label}</span>
+                    <span className="jam-loop-sub">
+                      {stIdx === 0 ? "Arm Rec" : stIdx === 3 ? "Overdub" : stIdx === 5 ? "Re-record" : "Next Bar"}
+                    </span>
+                  </button>
+
+                  <div className="stage-chain-meter-track">
+                    <div className="stage-chain-meter-fill" style={{ width: `${meterPct}%` }} />
+                  </div>
+
+                  <div className="jam-loop-footer">
+                    <button
+                      type="button"
+                      className={`stage-mini-btn ${lane.muted ? "is-danger is-confirm" : ""}`}
+                      onClick={() => emit(FRONTEND_EVENTS.jamLoopSetMuted, {
+                        lane: lane.index,
+                        muted: !lane.muted,
+                      })}
+                    >
+                      {lane.muted ? "MUTED" : "MUTE"}
+                    </button>
+                    <button
+                      type="button"
+                      className="stage-mini-btn"
+                      onClick={() => emit(FRONTEND_EVENTS.jamLoopPlayToggle, { lane: lane.index })}
+                      disabled={stIdx === 0 || stIdx === 1 || stIdx === 2}
+                    >
+                      {stIdx === 5 ? "PLAY" : "STOP"}
+                    </button>
+                    <button
+                      type="button"
+                      className="stage-mini-btn is-danger"
+                      onClick={() => emit(FRONTEND_EVENTS.jamLoopClear, { lane: lane.index })}
+                      disabled={stIdx === 0}
+                    >
+                      CLR
+                    </button>
+                    <JamMidiPill
+                      action={`jam:loop:${lane.index}`}
+                      bindings={bindings}
+                      learnAction={learnAction}
+                      showLearn={showLearn}
+                    />
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    </main>
+  );
+}

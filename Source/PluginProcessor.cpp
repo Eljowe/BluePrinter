@@ -1049,11 +1049,23 @@ bool BluePrinterAudioProcessor::renameChain (const juce::String& chainId, const 
     return false;
 }
 
-bool BluePrinterAudioProcessor::setChainInputs (const juce::String& chainId, int mask)
+bool BluePrinterAudioProcessor::setChainInputs (const juce::String& chainId, uint32_t mask)
 {
     if (auto* chain = getChainById (chainId))
     {
         chain->setInputMask (mask);
+        persistPluginChain();
+        listeners.call ([](Listener& l) { l.pluginChainChanged(); });
+        return true;
+    }
+    return false;
+}
+
+bool BluePrinterAudioProcessor::setChainOutput (const juce::String& chainId, int outputOffset)
+{
+    if (auto* chain = getChainById (chainId))
+    {
+        chain->setOutputChannelOffset (outputOffset);
         persistPluginChain();
         listeners.call ([](Listener& l) { l.pluginChainChanged(); });
         return true;
@@ -1253,7 +1265,10 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
 
     const int inChannels      = juce::jmax (1, getTotalNumInputChannels());
     const int outChannels     = juce::jmax (1, getTotalNumOutputChannels());
-    const int scratchChannels = juce::jmax (inChannels, outChannels);
+    // Always keep at least 2 internal scratch channels so mono interfaces
+    // (1-in / 1-out) can still host stereo VST3 plugins without clipping a
+    // channel or triggering assertions; per-slot adaptation handles the rest.
+    const int scratchChannels = juce::jmax (2, juce::jmax (inChannels, outChannels));
     const int recordChannels  = juce::jmin (2, scratchChannels);
     const auto maxSamples = static_cast<int> (sampleRate * maxRecordingSeconds);
 
@@ -1331,6 +1346,7 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     currentBlockSize  = samplesPerBlock;
     preparedBlockSize = juce::jmax (1, samplesPerBlock);
     melodyPlayer.prepare (sampleRate);
+    jamLooper.prepare (sampleRate, 32);
     loopCrossfadeSamples = juce::jlimit (1, 256, static_cast<int> (sampleRate * 0.003));
 
     // Hand the new rate/block size to every chain so all loaded
@@ -1493,7 +1509,8 @@ bool BluePrinterAudioProcessor::isBusesLayoutSupported (const BusesLayout& layou
 
     const int numIn  = inSet.size();
     const int numOut = outSet.size();
-    if (numIn < 1 || numIn > 8 || numOut < 1 || numOut > 8)
+    if (numIn < 1 || numIn > ChainRouting::maxBusChannels
+        || numOut < 1 || numOut > ChainRouting::maxBusChannels)
         return false;
 
     return true;
@@ -1855,6 +1872,40 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
     // buffer) is muted for true isolation. The capture was built from the
     // aligned sources above, so it is untouched — solo/monitor-mute are
     // monitoring-only.
+    // Jam Mode StepSequencer (0074): advance sample-accurately before chains
+    // run so Chain-targeted notes inject into the target chain's MIDI buffer
+    // and MidiOut-targeted notes queue lock-free to hardware.
+    jamPendingNoteCount = 0;
+    const bool jamIsRunning = jamRunning.load (std::memory_order_acquire);
+    const int64_t jamBlockStartPos = jamSamplePos.load (std::memory_order_acquire);
+    if (jamIsRunning || stepSequencer.isRunning())
+    {
+        stepSequencer.advanceBlock (
+            jamBlockStartPos, numSamples, currentSampleRate,
+            static_cast<double> (bpm.load (std::memory_order_acquire)),
+            [this] (const StepSequencer::NoteEvent& ev, const juce::String& targetChainId)
+            {
+                if (ev.targetKind == StepSequencer::TargetKind::MidiOut)
+                {
+                    if (ev.isNoteOn)
+                        midiClockOutput.sendNoteOn (ev.midiChannel, ev.note, ev.velocity);
+                    else
+                        midiClockOutput.sendNoteOff (ev.midiChannel, ev.note);
+                }
+                else if (jamPendingNoteCount < maxPendingSeqNotes)
+                {
+                    auto& dst = jamPendingNotes[static_cast<size_t> (jamPendingNoteCount++)];
+                    dst.laneIndex    = ev.laneIndex;
+                    dst.midiChannel  = ev.midiChannel;
+                    dst.note         = ev.note;
+                    dst.velocity     = ev.velocity;
+                    dst.isNoteOn     = ev.isNoteOn;
+                    dst.sampleOffset = ev.sampleOffset;
+                    targetChainId.copyToUTF8 (dst.chainId, sizeof (dst.chainId));
+                }
+            });
+    }
+
     bool soloActive = false;
     for (auto& chain : blockChains)
         if (chain->isMonitorSolo())
@@ -1884,7 +1935,8 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         }
 
         ChainRouting::copyInputChannels (chainScratchBuffer, chainInputBuffer,
-                                         chain->getInputMask(), numChannels, numSamples);
+                                         chain->getInputMask(), numChannels, numSamples,
+                                         /*centerMono=*/ true);
 
         // Per-chain MIDI copy so one chain's generated notes can't leak
         // into another. Copying event by event into the member's existing,
@@ -1935,6 +1987,23 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
             midiForChain = &chainMidiFiltered;
         }
         const auto chainStartTicks = juce::Time::getHighResolutionTicks();
+        // Inject any Jam Mode StepSequencer notes targeting this chain.
+        if (jamPendingNoteCount > 0)
+        {
+            const auto& cid = chain->getChainId();
+            for (int n = 0; n < jamPendingNoteCount; ++n)
+            {
+                const auto& pn = jamPendingNotes[static_cast<size_t> (n)];
+                if (cid == pn.chainId)
+                {
+                    const auto msg = pn.isNoteOn
+                        ? juce::MidiMessage::noteOn (pn.midiChannel, pn.note,
+                                                     static_cast<juce::uint8> (pn.velocity))
+                        : juce::MidiMessage::noteOff (pn.midiChannel, pn.note);
+                    midiForChain->addEvent (msg, pn.sampleOffset);
+                }
+            }
+        }
         chain->processBlock (chainScratchBuffer, *midiForChain);
 
         // Sanitize the hosted plugin's output: a buggy third-party VST3 can
@@ -2000,7 +2069,12 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
             chain->applyOutputDelay (chainScratchBuffer, numSamples, chainDelay);
         }
 
-        ChainRouting::sumInto (buffer, chainScratchBuffer, monitorGain, numSamples, numChannels);
+        const int outOffset = chain->getOutputChannelOffset();
+        if (outOffset > 0)
+            ChainRouting::sumIntoAtOffset (buffer, chainScratchBuffer, monitorGain,
+                                           numSamples, outOffset, 2);
+        else
+            ChainRouting::sumInto (buffer, chainScratchBuffer, monitorGain, numSamples, numChannels);
 
         if (chain->isRecordOnCapture() && hardGain > 0.0f)
         {
@@ -2018,6 +2092,18 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
     //     recordOnCapture chains), so this reflects what a take or loop
     //     capture would store — independently of the master Output.
     recordMeter.compute (recordingMixBuffer, numSamples, 1.0f);
+
+    // 2c. Jam Mode 4-lane clock-synced audio looper (0074).
+    if (jamIsRunning)
+    {
+        const double curBpm = juce::jmax (20.0, static_cast<double> (bpm.load (std::memory_order_acquire)));
+        const int numBeats  = juce::jmax (1, timeSignatureNumerator.load (std::memory_order_acquire));
+        const int denom     = juce::jmax (1, timeSignatureDenominator.load (std::memory_order_acquire));
+        const double beatSamples = (currentSampleRate * 60.0 / curBpm) * (4.0 / static_cast<double> (denom));
+        const int samplesPerBar = juce::jmax (1, static_cast<int> (std::llround (beatSamples * numBeats)));
+        jamLooper.processBlock (recordingMixBuffer, buffer, numSamples, jamBlockStartPos, samplesPerBar);
+        jamSamplePos.store (jamBlockStartPos + numSamples, std::memory_order_release);
+    }
 
     // 3. Looper capture: tap the record mix so the loop bakes in
     //    whatever the selected chains produce (synth sounds, FX).
@@ -7628,6 +7714,23 @@ void BluePrinterAudioProcessor::handleLiveMidiAction (const juce::String& action
         selectLiveScene (action.fromFirstOccurrenceOf ("scene:", false, false).getIntValue());
     else if (action.startsWith ("stomp:"))
         toggleLiveStompbox (action.fromFirstOccurrenceOf ("stomp:", false, false).getIntValue());
+    else if (action == "jam:clock")
+        setJamRunning (! isJamRunning());
+    else if (action.startsWith ("jam:pattern:"))
+        jamQueuePattern (action.fromFirstOccurrenceOf ("jam:pattern:", false, false).getIntValue());
+    else if (action.startsWith ("jam:loop:"))
+        jamLoopRecord (action.fromFirstOccurrenceOf ("jam:loop:", false, false).getIntValue());
+    else if (action.startsWith ("jam:loopMute:"))
+    {
+        const int idx = action.fromFirstOccurrenceOf ("jam:loopMute:", false, false).getIntValue();
+        jamLoopSetMuted (idx, ! jamLooper.getLaneStatus (idx).muted);
+    }
+    else if (action.startsWith ("jam:chainMute:"))
+    {
+        const auto cid = action.fromFirstOccurrenceOf ("jam:chainMute:", false, false);
+        if (auto* ch = getChainById (cid))
+            setChainMute (cid, ! ch->isMuted());
+    }
 }
 
 void BluePrinterAudioProcessor::persistLiveMidiBindings()
@@ -7657,4 +7760,303 @@ void BluePrinterAudioProcessor::persistLiveSessionBoard()
         props->setValue ("liveSessionBoard", juce::JSON::toString (juce::var (obj), false));
         props->saveIfNeeded();
     }
+}
+
+// =============================================================================
+// Jam Mode (0073/0074)
+// =============================================================================
+
+juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
+{
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty ("running", jamRunning.load (std::memory_order_acquire));
+    obj->setProperty ("activePattern", stepSequencer.getActivePattern());
+    obj->setProperty ("queuedPattern", stepSequencer.getQueuedPattern());
+    obj->setProperty ("currentStep", stepSequencer.getCurrentStep());
+    obj->setProperty ("activeSetId", activeJamSetId);
+    obj->setProperty ("activeSetName", activeJamSetName);
+    obj->setProperty ("sequencer", stepSequencer.toVar());
+    obj->setProperty ("midiLearnAction", midiControllerMap.getLearnAction());
+    obj->setProperty ("midiBindings", midiControllerMap.toVar());
+
+    juce::Array<juce::var> loopsArr;
+    const char* defaultLoopNames[MultiTrackLooper::maxLanes] = { "Bass", "Guitar", "Lead", "Texture" };
+    for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
+    {
+        const auto st = jamLooper.getLaneStatus (i);
+        auto* lObj = new juce::DynamicObject();
+        lObj->setProperty ("index", i);
+        lObj->setProperty ("name", defaultLoopNames[i]);
+        lObj->setProperty ("state", static_cast<int> (st.state));
+        lObj->setProperty ("lengthBars", st.lengthBars);
+        lObj->setProperty ("lengthSamples", st.lengthSamples);
+        lObj->setProperty ("muted", st.muted);
+        lObj->setProperty ("queued", st.queuedAction);
+        lObj->setProperty ("gainDb", static_cast<double> (st.gainDb));
+        lObj->setProperty ("level", static_cast<double> (st.level));
+        loopsArr.add (juce::var (lObj));
+    }
+    obj->setProperty ("loopLanes", juce::var (loopsArr));
+
+    juce::Array<juce::var> setsArr;
+    for (const auto& s : jamSetStore.listSets())
+    {
+        auto* sObj = new juce::DynamicObject();
+        sObj->setProperty ("id", s.id);
+        sObj->setProperty ("name", s.name);
+        sObj->setProperty ("bpm", s.bpm);
+        setsArr.add (juce::var (sObj));
+    }
+    obj->setProperty ("sets", juce::var (setsArr));
+
+    // Compact chain list for Jam Mode instrument strips & sequencer target picker.
+    juce::Array<juce::var> chainsArr;
+    {
+        const juce::ScopedLock sl (chainLock);
+        for (const auto& ch : chains)
+        {
+            auto* cObj = new juce::DynamicObject();
+            cObj->setProperty ("id", ch->getChainId());
+            cObj->setProperty ("name", ch->getName());
+            cObj->setProperty ("muted", ch->isMuted());
+            cObj->setProperty ("inputMuted", ch->isInputMuted());
+            cObj->setProperty ("wantsMidi", ch->wantsMidiPass());
+            cObj->setProperty ("volumeDb", static_cast<double> (ch->getVolumeDb()));
+            chainsArr.add (juce::var (cObj));
+        }
+    }
+    obj->setProperty ("chains", juce::var (chainsArr));
+
+    return juce::var (obj);
+}
+
+void BluePrinterAudioProcessor::setJamRunning (bool enabled)
+{
+    if (jamSetStore.getDirectory() == juce::File())
+        jamSetStore.setDirectory (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                      .getChildFile ("Retrokielto")
+                                      .getChildFile ("jam-sets"));
+
+    if (enabled)
+    {
+        jamSamplePos.store (0, std::memory_order_release);
+        stepSequencer.resetPhase();
+        stepSequencer.setRunning (true);
+        jamRunning.store (true, std::memory_order_release);
+        setMidiClockEnabled (true);
+    }
+    else
+    {
+        jamRunning.store (false, std::memory_order_release);
+        stepSequencer.setRunning (false);
+        setMidiClockEnabled (false);
+    }
+    listeners.call ([](Listener& l)
+    {
+        l.transportChanged();
+        l.jamStateChanged();
+    });
+}
+
+void BluePrinterAudioProcessor::jamQueuePattern (int patternIndex)
+{
+    stepSequencer.queuePattern (patternIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamToggleStep (int laneIndex, int patternIndex, int stepIndex)
+{
+    stepSequencer.toggleStep (laneIndex, patternIndex, stepIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetStep (int laneIndex, int patternIndex, int stepIndex,
+                                            bool active, int note, int velocity, bool accent, float gate)
+{
+    StepSequencer::Step st;
+    st.active = active;
+    st.note = note;
+    st.velocity = velocity;
+    st.accent = accent;
+    st.gateFraction = gate;
+    stepSequencer.setStep (laneIndex, patternIndex, stepIndex, st);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetPatternLength (int laneIndex, int patternIndex, int lengthSteps)
+{
+    stepSequencer.setPatternLength (laneIndex, patternIndex, lengthSteps);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamClearPattern (int laneIndex, int patternIndex)
+{
+    stepSequencer.clearPattern (laneIndex, patternIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamGeneratePattern (int laneIndex, int patternIndex,
+                                                    const juce::String& kind, int note, int pulses)
+{
+    if (kind == "fourOnFloor")
+        stepSequencer.fillFourOnFloor (laneIndex, patternIndex, note);
+    else if (kind == "offbeatHats")
+        stepSequencer.fillOffbeatHats (laneIndex, patternIndex, note);
+    else if (kind == "rollingBass")
+        stepSequencer.fillRollingBass (laneIndex, patternIndex, note >= 0 ? note : 36);
+    else if (kind == "euclidean")
+        stepSequencer.fillEuclidean (laneIndex, patternIndex, pulses > 0 ? pulses : 5, 16, 0, note);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetLaneConfig (int laneIndex, const juce::String& name,
+                                                  const juce::String& mode, const juce::String& targetKind,
+                                                  const juce::String& targetChainId, int midiChannel, int defaultNote)
+{
+    stepSequencer.setLaneConfig (
+        laneIndex, name,
+        mode == "melodic" ? StepSequencer::LaneMode::Melodic : StepSequencer::LaneMode::Drum,
+        targetKind == "midiOut" ? StepSequencer::TargetKind::MidiOut : StepSequencer::TargetKind::Chain,
+        targetChainId, midiChannel, defaultNote);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetLaneMuted (int laneIndex, bool muted)
+{
+    stepSequencer.setLaneMuted (laneIndex, muted);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamLoopRecord (int laneIndex)
+{
+    jamLooper.triggerLaneRecord (laneIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamLoopPlayToggle (int laneIndex)
+{
+    jamLooper.triggerLanePlayToggle (laneIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamLoopSetBars (int laneIndex, int bars)
+{
+    jamLooper.setLaneLengthBars (laneIndex, bars);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamLoopSetMuted (int laneIndex, bool muted)
+{
+    jamLooper.setLaneMuted (laneIndex, muted);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamLoopSetGainDb (int laneIndex, float db)
+{
+    jamLooper.setLaneGainDb (laneIndex, db);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamLoopClear (int laneIndex)
+{
+    jamLooper.clearLane (laneIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+bool BluePrinterAudioProcessor::saveJamSet (const juce::String& name, const juce::String& existingId,
+                                            juce::String& outId, juce::String& outError)
+{
+    if (jamSetStore.getDirectory() == juce::File())
+        jamSetStore.setDirectory (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                      .getChildFile ("Retrokielto")
+                                      .getChildFile ("jam-sets"));
+
+    JamSetDocument doc;
+    doc.id = existingId;
+    doc.name = name;
+    doc.bpm = static_cast<double> (bpm.load (std::memory_order_acquire));
+    doc.sequencerState = stepSequencer.toVar();
+    for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
+        doc.loopLaneBars[static_cast<size_t> (i)] = jamLooper.getLaneStatus (i).lengthBars;
+
+    if (! jamSetStore.saveSet (doc, outId, outError))
+        return false;
+
+    activeJamSetId = outId;
+    activeJamSetName = doc.name.trim().isNotEmpty() ? doc.name.trim() : outId;
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::loadJamSet (const juce::String& id, juce::String& outError)
+{
+    if (jamSetStore.getDirectory() == juce::File())
+        jamSetStore.setDirectory (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                      .getChildFile ("Retrokielto")
+                                      .getChildFile ("jam-sets"));
+
+    JamSetDocument doc;
+    if (! jamSetStore.loadSet (id, doc, outError))
+        return false;
+
+    setBpm (static_cast<float> (doc.bpm));
+    stepSequencer.fromVar (doc.sequencerState);
+    for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
+        jamLooper.setLaneLengthBars (i, doc.loopLaneBars[static_cast<size_t> (i)]);
+
+    activeJamSetId = doc.id;
+    activeJamSetName = doc.name;
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::deleteJamSet (const juce::String& id)
+{
+    if (jamSetStore.getDirectory() == juce::File())
+        jamSetStore.setDirectory (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                      .getChildFile ("Retrokielto")
+                                      .getChildFile ("jam-sets"));
+
+    if (! jamSetStore.deleteSet (id))
+        return false;
+    if (activeJamSetId == id)
+    {
+        activeJamSetId.clear();
+        activeJamSetName.clear();
+    }
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::bounceJamToLibrary (const juce::String& name, juce::String& outError)
+{
+    juce::AudioBuffer<float> mix;
+    if (! jamLooper.bounceMixTo (mix))
+    {
+        outError = "No active jam loops to bounce. Record at least one loop lane first.";
+        return false;
+    }
+
+    const juce::String title = name.trim().isNotEmpty()
+        ? name.trim().substring (0, 64)
+        : (activeJamSetName.isNotEmpty() ? (activeJamSetName + " bounce") : "Jam Bounce");
+
+    auto snippet = library.addSnippet (
+        std::make_shared<juce::AudioBuffer<float>> (std::move (mix)),
+        currentSampleRate, title);
+    if (snippet == nullptr)
+    {
+        outError = "Could not add jam bounce to library.";
+        return false;
+    }
+
+    if (libraryFolder.isDirectory())
+    {
+        juce::String savedPath, saveErr;
+        if (library.saveSnippetToFolder (*snippet, libraryFolder, savedPath, saveErr))
+            library.markSaved (snippet->id, savedPath);
+    }
+
+    listeners.call ([](Listener& l) { l.libraryChanged(); });
+    return true;
 }

@@ -33,6 +33,8 @@
 #include "DelayLine.h"
 #include "MidiControllerMap.h"
 #include "LiveRig.h"
+#include "StepSequencer.h"
+#include "MultiTrackLooper.h"
 #include <deque>
 #include <map>
 #include <set>
@@ -299,7 +301,8 @@ public:
                            bool recordOnCapture);
     bool removeChain (const juce::String& chainId);
     bool renameChain (const juce::String& chainId, const juce::String& name);
-    bool setChainInputs (const juce::String& chainId, int mask);
+    bool setChainInputs (const juce::String& chainId, uint32_t mask);
+    bool setChainOutput (const juce::String& chainId, int outputOffset);
     bool setChainRecordOnCapture (const juce::String& chainId, bool enabled);
     // Output volume in dB (-60..+12), mute toggle, and MIDI channel
     // filter (bitmask, bit n = channel n+1). All persist + notify.
@@ -775,7 +778,35 @@ public:
         virtual void transportChanged() {}
         virtual void pluginChainChanged() {}
         virtual void liveStateChanged() {}
+        virtual void jamStateChanged() {}
     };
+
+    // Jam Mode (0073/0074): live techno groovebox + 4-lane synced looper.
+    juce::var getJamStateSnapshot() const;
+    void setJamRunning (bool enabled);
+    bool isJamRunning() const { return jamRunning.load (std::memory_order_acquire); }
+    void jamQueuePattern (int patternIndex);
+    void jamToggleStep (int laneIndex, int patternIndex, int stepIndex);
+    void jamSetStep (int laneIndex, int patternIndex, int stepIndex,
+                     bool active, int note, int velocity, bool accent, float gate);
+    void jamSetPatternLength (int laneIndex, int patternIndex, int lengthSteps);
+    void jamClearPattern (int laneIndex, int patternIndex);
+    void jamGeneratePattern (int laneIndex, int patternIndex, const juce::String& kind, int note, int pulses);
+    void jamSetLaneConfig (int laneIndex, const juce::String& name,
+                           const juce::String& mode, const juce::String& targetKind,
+                           const juce::String& targetChainId, int midiChannel, int defaultNote);
+    void jamSetLaneMuted (int laneIndex, bool muted);
+    void jamLoopRecord (int laneIndex);
+    void jamLoopPlayToggle (int laneIndex);
+    void jamLoopSetBars (int laneIndex, int bars);
+    void jamLoopSetMuted (int laneIndex, bool muted);
+    void jamLoopSetGainDb (int laneIndex, float db);
+    void jamLoopClear (int laneIndex);
+    bool saveJamSet (const juce::String& name, const juce::String& existingId,
+                     juce::String& outId, juce::String& outError);
+    bool loadJamSet (const juce::String& id, juce::String& outError);
+    bool deleteJamSet (const juce::String& id);
+    bool bounceJamToLibrary (const juce::String& name, juce::String& outError);
 
     // Stage Mode & Live Rigs (0070/0071). Message thread only.
     juce::var getLiveStateSnapshot() const;
@@ -1185,6 +1216,28 @@ private:
     int               activeLiveSongIndex = -1;
     std::vector<LiveScene>    liveScenes;
     std::vector<LiveStompbox> liveStompboxes;
+
+    // Jam Mode (0073/0074).
+    StepSequencer    stepSequencer;
+    MultiTrackLooper jamLooper;
+    JamSetStore      jamSetStore;
+    juce::String     activeJamSetId;
+    juce::String     activeJamSetName;
+    std::atomic<bool>    jamRunning   { false };
+    std::atomic<int64_t> jamSamplePos { 0 };
+    struct PendingSeqNote
+    {
+        int laneIndex = 0;
+        int midiChannel = 1;
+        int note = 36;
+        int velocity = 100;
+        bool isNoteOn = true;
+        int sampleOffset = 0;
+        char chainId[36] {};
+    };
+    static constexpr int maxPendingSeqNotes = 64;
+    std::array<PendingSeqNote, maxPendingSeqNotes> jamPendingNotes {};
+    int jamPendingNoteCount = 0;
     void handleLiveMidiAction (const juce::String& action);
     void persistLiveMidiBindings();
     void persistLiveSessionBoard();

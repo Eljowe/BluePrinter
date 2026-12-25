@@ -227,6 +227,7 @@ export const FRONTEND_EVENTS = {
   removeChain: "frontendRemoveChain",
   renameChain: "frontendRenameChain",
   setChainInputs: "frontendSetChainInputs",
+  setChainOutput: "frontendSetChainOutput",
   setChainRecord: "frontendSetChainRecord",
   // Chain mix controls: volume in dB (-60..+12), mute, and the MIDI
   // channel filter (channels: [1..16]).
@@ -268,6 +269,27 @@ export const FRONTEND_EVENTS = {
   liveMidiClearBinding: "frontendLiveMidiClearBinding",
   liveNavigate: "frontendLiveNavigate",
   liveSelectSong: "frontendLiveSelectSong",
+  // Jam Mode (0074).
+  getJamState: "frontendGetJamState",
+  jamSetRunning: "frontendJamSetRunning",
+  jamQueuePattern: "frontendJamQueuePattern",
+  jamToggleStep: "frontendJamToggleStep",
+  jamSetStep: "frontendJamSetStep",
+  jamSetPatternLength: "frontendJamSetPatternLength",
+  jamClearPattern: "frontendJamClearPattern",
+  jamGeneratePattern: "frontendJamGeneratePattern",
+  jamSetLaneConfig: "frontendJamSetLaneConfig",
+  jamSetLaneMuted: "frontendJamSetLaneMuted",
+  jamLoopRecord: "frontendJamLoopRecord",
+  jamLoopPlayToggle: "frontendJamLoopPlayToggle",
+  jamLoopSetBars: "frontendJamLoopSetBars",
+  jamLoopSetMuted: "frontendJamLoopSetMuted",
+  jamLoopSetGainDb: "frontendJamLoopSetGainDb",
+  jamLoopClear: "frontendJamLoopClear",
+  jamSaveSet: "frontendJamSaveSet",
+  jamLoadSet: "frontendJamLoadSet",
+  jamDeleteSet: "frontendJamDeleteSet",
+  jamBounceToLibrary: "frontendJamBounceToLibrary",
 };
 
 export const BACKEND_EVENTS = {
@@ -279,6 +301,7 @@ export const BACKEND_EVENTS = {
   vst3ScanProgress: "backendVst3ScanProgress",
   vst3LoadFailed: "backendVst3LoadFailed",
   liveState: "backendLiveState",
+  jamState: "backendJamState",
 };
 
 export function getBackend() {

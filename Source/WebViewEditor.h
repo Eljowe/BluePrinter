@@ -238,6 +238,7 @@ public:
     static constexpr const char* frontendRemoveChainEvent      = "frontendRemoveChain";
     static constexpr const char* frontendRenameChainEvent      = "frontendRenameChain";
     static constexpr const char* frontendSetChainInputsEvent   = "frontendSetChainInputs";
+    static constexpr const char* frontendSetChainOutputEvent   = "frontendSetChainOutput";
     static constexpr const char* frontendSetChainRecordEvent   = "frontendSetChainRecord";
     static constexpr const char* frontendSetChainVolumeEvent   = "frontendSetChainVolume";
     static constexpr const char* frontendSetChainMuteEvent     = "frontendSetChainMute";
@@ -276,11 +277,33 @@ public:
     static constexpr const char* frontendLiveMidiClearBindingEvent = "frontendLiveMidiClearBinding";
     static constexpr const char* frontendLiveNavigateEvent         = "frontendLiveNavigate";
     static constexpr const char* frontendLiveSelectSongEvent       = "frontendLiveSelectSong";
+    // Jam Mode (0074).
+    static constexpr const char* frontendGetJamStateEvent          = "frontendGetJamState";
+    static constexpr const char* frontendJamSetRunningEvent        = "frontendJamSetRunning";
+    static constexpr const char* frontendJamQueuePatternEvent      = "frontendJamQueuePattern";
+    static constexpr const char* frontendJamToggleStepEvent        = "frontendJamToggleStep";
+    static constexpr const char* frontendJamSetStepEvent           = "frontendJamSetStep";
+    static constexpr const char* frontendJamSetPatternLengthEvent  = "frontendJamSetPatternLength";
+    static constexpr const char* frontendJamClearPatternEvent      = "frontendJamClearPattern";
+    static constexpr const char* frontendJamGeneratePatternEvent   = "frontendJamGeneratePattern";
+    static constexpr const char* frontendJamSetLaneConfigEvent     = "frontendJamSetLaneConfig";
+    static constexpr const char* frontendJamSetLaneMutedEvent      = "frontendJamSetLaneMuted";
+    static constexpr const char* frontendJamLoopRecordEvent        = "frontendJamLoopRecord";
+    static constexpr const char* frontendJamLoopPlayToggleEvent    = "frontendJamLoopPlayToggle";
+    static constexpr const char* frontendJamLoopSetBarsEvent       = "frontendJamLoopSetBars";
+    static constexpr const char* frontendJamLoopSetMutedEvent      = "frontendJamLoopSetMuted";
+    static constexpr const char* frontendJamLoopSetGainDbEvent     = "frontendJamLoopSetGainDb";
+    static constexpr const char* frontendJamLoopClearEvent         = "frontendJamLoopClear";
+    static constexpr const char* frontendJamSaveSetEvent           = "frontendJamSaveSet";
+    static constexpr const char* frontendJamLoadSetEvent           = "frontendJamLoadSet";
+    static constexpr const char* frontendJamDeleteSetEvent         = "frontendJamDeleteSet";
+    static constexpr const char* frontendJamBounceToLibraryEvent   = "frontendJamBounceToLibrary";
 
     static constexpr const char* backendVst3ChainEvent        = "backendVst3Chain";
     static constexpr const char* backendVst3ScanProgressEvent = "backendVst3ScanProgress";
     static constexpr const char* backendVst3LoadFailedEvent   = "backendVst3LoadFailed";
     static constexpr const char* backendLiveStateEvent        = "backendLiveState";
+    static constexpr const char* backendJamStateEvent         = "backendJamState";
 
     static constexpr const char* backendParametersEvent = "backendParameters";
     static constexpr const char* backendSnippetsEvent   = "backendSnippets";
@@ -319,6 +342,7 @@ public:
     void handleRemoveChain (const juce::var& data);
     void handleRenameChain (const juce::var& data);
     void handleSetChainInputs (const juce::var& data);
+    void handleSetChainOutput (const juce::var& data);
     void handleSetChainRecord (const juce::var& data);
     void handleSetChainVolume (const juce::var& data);
     void handleSetChainMute (const juce::var& data);
@@ -349,6 +373,7 @@ public:
     // emit*Snapshot methods.
     void emitLibraryToFrontend();
     void emitLiveStateToFrontend();
+    void emitJamStateToFrontend();
     // Rebuild the vst3EditorWindows maps so the windows are keyed by
     // their plugin's current slot index. Called after a reorder so
     // windows that survived the move stay attached to the right slot
@@ -383,6 +408,7 @@ private:
     void transportChanged() override;
     void pluginChainChanged() override;
     void liveStateChanged() override;
+    void jamStateChanged() override;
 
     juce::String resolveWebUiUrl() const;
     juce::File getWebUiDistRoot() const;
@@ -462,6 +488,7 @@ private:
     std::atomic<bool> transportUpdatePending { false };
     std::atomic<bool> chainUpdatePending     { false };
     std::atomic<bool> liveStateUpdatePending { false };
+    std::atomic<bool> jamStateUpdatePending  { false };
 
     // Debounced editor-size persist. Dragging the window corner fires
     // many resized() calls; the properties-file write runs from
@@ -478,6 +505,7 @@ private:
     // timer polls it and re-emits the chain snapshot when it moves, keeping
     // the per-chain input chips in sync. Message thread only.
     int lastInputChannels = 0;
+    int lastOutputChannels = 0;
 
     // Held by the FileChooser callbacks. Reset once the dialog closes.
     std::unique_ptr<juce::FileChooser> activeFileChooser;

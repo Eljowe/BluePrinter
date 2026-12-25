@@ -58,6 +58,7 @@ function readStoredZoom() {
 }
 
 export default function UiScale({ children }) {
+  const viewportElRef = useRef(null);
   const scrollRef = useRef(null);
   const contentRef = useRef(null);
   const [zoom, setZoom] = useState(readStoredZoom);
@@ -70,39 +71,44 @@ export default function UiScale({ children }) {
   const [scrollLeft, setScrollLeft] = useState(0);
   const viewportRef = useRef(viewport);
 
-  // Measure the scroll container, NOT window.innerWidth: innerWidth
-  // includes the vertical scrollbar, which would make the scaled content
-  // a scrollbar-width too wide. clientWidth/clientHeight exclude it, and
-  // (.ui-scroll reserves a stable gutter) stay constant as content grows.
+  // Measure the outer .ui-viewport (stable window size, immune to horizontal
+  // scrollbar toggling) for height, and .ui-scroll's clientWidth (which has
+  // scrollbar-gutter: stable) for width. This breaks the ResizeObserver <->
+  // scrollbar feedback loop that caused jitter at fractional zooms (e.g. 111%).
   const measure = useCallback(() => {
-    const el = scrollRef.current;
-    const width = (el && el.clientWidth) || window.innerWidth || DESIGN_WIDTH;
-    const height = (el && el.clientHeight) || window.innerHeight || DESIGN_HEIGHT;
+    const vpEl = viewportElRef.current;
+    const scEl = scrollRef.current;
+    const width = (scEl && scEl.clientWidth) || (vpEl && vpEl.clientWidth) || window.innerWidth || DESIGN_WIDTH;
+    const height = (vpEl && vpEl.clientHeight) || window.innerHeight || DESIGN_HEIGHT;
     viewportRef.current = { width, height };
-    setViewport({ width, height });
+    setViewport((prev) => (prev.width === width && prev.height === height ? prev : { width, height }));
   }, []);
 
   useEffect(() => {
     measure();
 
-    const el = scrollRef.current;
-    if (!el || typeof ResizeObserver === "undefined") {
+    const vpEl = viewportElRef.current;
+    if (!vpEl || typeof ResizeObserver === "undefined") {
       window.addEventListener("resize", measure);
       return () => window.removeEventListener("resize", measure);
     }
 
     const observer = new ResizeObserver(measure);
-    observer.observe(el);
+    observer.observe(vpEl);
     return () => observer.disconnect();
   }, [measure]);
 
   // Track the unscaled content height so .ui-scaled can reserve the
-  // correct scaled height (transforms don't affect layout).
+  // correct scaled height (transforms don't affect layout). Ignore 1px
+  // subpixel rounding deltas so fractional scales never oscillate.
   useEffect(() => {
     const el = contentRef.current;
     if (!el) return undefined;
 
-    const update = () => setContentHeight(el.offsetHeight || DESIGN_HEIGHT);
+    const update = () => {
+      const next = el.offsetHeight || DESIGN_HEIGHT;
+      setContentHeight((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
+    };
     update();
 
     if (typeof ResizeObserver === "undefined") return undefined;
@@ -135,9 +141,14 @@ export default function UiScale({ children }) {
   const stepZoom = useCallback((direction) => {
     setZoom((previous) => {
       const { width, height } = viewportRef.current;
-      const fit = Math.min(width / DESIGN_WIDTH, height / DESIGN_HEIGHT) || 1;
+      // Match fitScale's 1.0 ceiling so stepping from "Fit · 100%" on a large
+      // window starts from 100%, not the unclamped window ratio (e.g. 121%).
+      const fit = Math.min(1, width / DESIGN_WIDTH, height / DESIGN_HEIGHT) || 1;
       const current = previous === "fit" ? Math.round(fit * 100) : previous;
-      return clampZoom(current + direction * ZOOM_STEP);
+      const next = direction > 0
+        ? Math.floor(current / ZOOM_STEP) * ZOOM_STEP + ZOOM_STEP
+        : Math.ceil(current / ZOOM_STEP) * ZOOM_STEP - ZOOM_STEP;
+      return clampZoom(next);
     });
   }, []);
 
@@ -193,6 +204,13 @@ export default function UiScale({ children }) {
   const offsetX = Math.max(0, (viewport.width - layoutWidth * scale) / 2);
   const effectivePercent = Math.round(scale * 100);
 
+  // Snap sub-pixel overflow (<= 1px from fractional scale * rounded offsetHeight)
+  // back to the exact viewport size so scrollbars never oscillate at zooms like 111%.
+  const rawScaledW = layoutWidth * scale;
+  const rawScaledH = Math.max(contentHeight, layoutHeight) * scale;
+  const scaledWidth = rawScaledW <= viewport.width + 1 ? viewport.width : Math.ceil(rawScaledW);
+  const scaledHeight = rawScaledH <= viewport.height + 1 ? viewport.height : Math.ceil(rawScaledH);
+
   const contextValue = useMemo(
     () => ({ scale, offsetX, overlayNode }),
     [scale, offsetX, overlayNode],
@@ -200,13 +218,13 @@ export default function UiScale({ children }) {
 
   return (
     <UiScaleContext.Provider value={contextValue}>
-      <div className="ui-viewport">
+      <div className="ui-viewport" ref={viewportElRef}>
         <div className={`ui-scroll ${isFit ? "is-fit" : ""}`.trim()} ref={scrollRef}>
           <div
             className="ui-scaled"
             style={{
-              width: `${Math.max(viewport.width, layoutWidth * scale)}px`,
-              height: `${Math.max(viewport.height, Math.max(contentHeight, layoutHeight) * scale)}px`,
+              width: `${scaledWidth}px`,
+              height: `${scaledHeight}px`,
             }}
           >
             <div

@@ -77,7 +77,15 @@ export function PracticeTools({
         ) : null}
       </div>
 
-      <details className="shortcut-help">
+      <details
+        className="shortcut-help"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            e.stopPropagation();
+            e.currentTarget.open = false;
+          }
+        }}
+      >
         <summary title="Keyboard shortcuts">Keyboard</summary>
         <dl className="shortcut-list">
           <div><dt>Space</dt><dd>Start / stop capture (Take or Loop); play, stop, or stop a song capture (Song tab)</dd></div>

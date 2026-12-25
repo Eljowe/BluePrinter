@@ -351,15 +351,36 @@ AGENTS.md. The MIDI input limitation is:
   `TemporaryFile` writes and safe-filename guards. Loading a Rig applies its chain bundle through
   `applyChainState` (deferred restore) and installs its Scenes and Stompboxes.
 
+## Jam Mode: 4-Lane Step Sequencer & 4-Lane Synced Looper (0073–0075)
+
+- **Step Sequencer (`Source/StepSequencer.h/.cpp`)**: 4 assignable lanes × 4 pattern banks (`A/B/C/D`)
+  × up to 64 steps (1–4 bars of 16th notes), supporting Drum-trigger and Melodic-note modes plus
+  1-click techno generators (`fillFourOnFloor`, `fillOffbeatHats`, `fillRollingBass`, `fillEuclidean`).
+  In `processBlock`, `advanceBlock()` runs lock-free against an audio-thread snapshot (`tryEnter()`),
+  tracks active notes so every Note-On gets a matching Note-Off, switches queued patterns on the next
+  bar downbeat, routes `Chain`-targeted notes into the target `PluginChain`'s `midiForChain` buffer
+  via a fixed-size `jamPendingNotes` array, and pushes `MidiOut`-targeted notes onto `MidiSendQueue`'s
+  lock-free note ring (`MidiClockOutput::sendNoteOn`/`sendNoteOff`).
+- **4-Lane Clock-Synced Looper (`Source/MultiTrackLooper.h/.cpp`)**: preallocates 4 stereo loop lanes
+  in `prepare()` (`Bass`, `Guitar`, `Lead`, `Texture`, configurable 1/2/4/8/16 bars). Arming Record,
+  Overdub, or Play/Stop quantizes cleanly to the next master bar downbeat; Mute fires immediately with
+  a ~5 ms linear gain ramp for click-free mute-drops. `bounceMixTo()` renders all active non-muted
+  lanes tiled to the longest active loop straight into `SnippetLibrary`.
+- **Jam Set Store (`JamSetStore`)**: persists named Jam Sets (BPM, sequencer patterns/routing, loop
+  lane bar lengths) as JSON files under `%APPDATA%/Retrokielto/jam-sets/`.
+- **Hands-free MIDI Learn**: `MidiControllerMap` dispatches `jam:clock`, `jam:pattern:0..3`,
+  `jam:loop:0..3`, `jam:loopMute:0..3`, and `jam:chainMute:<chainId>`.
+
 ## Bus layout
 
-- **Bus layout**: `isBusesLayoutSupported` accepts 1–8 input and 1–8 output channels with the two
-  counts **independent** (chains only route input channels, so the input width alone drives the
-  per-chain chips; the output width is the monitor width). **7.1 (8ch) is the declared default** on
-  both buses — the standalone's Audio/MIDI Settings derives its max channels from the bus default
-  layout size and, because it shows channels as stereo pairs, caps active pairs at half that
-  (`AudioDeviceSelectorComponent`), so a narrow default hid extra inputs (e.g. an aggregated ASIO
-  device's 3rd+ pair). VST3 forbids a `discreteChannels()` default, hence a named layout. The
-  editor's 30 Hz `timerCallback` polls `getTotalNumInputChannels()` and re-emits the chain snapshot
-  when it changes, so the per-chain input chips follow a runtime device reconfiguration.
-  `recordBuffer`/snippets are channel-agnostic, so multi-channel captures produce multichannel WAVs.
+- **Bus layout**: `isBusesLayoutSupported` accepts **1–32 input and 1–32 output channels** with the
+  two counts **independent** (`ChainRouting::maxBusChannels = 32`). **7.1 (8ch) is the declared
+  default** on both buses because VST3 forbids a `discreteChannels()` default. Each chain selects
+  any subset of inputs (`uint32_t inputMask`, mono single-input centered to stereo, multi-input
+  compacted), adapts every hosted plugin slot via a preallocated per-slot `slotBuffer` (supporting
+  mono, mono-to-stereo, stereo, sidechain, and multi-out VST3s safely), and can route its monitor
+  output to any stereo output pair (`outputChannelOffset`, falling back to `0` if the hardware has
+  fewer outputs). See [`io-and-compatibility.md`](io-and-compatibility.md) for the full compatibility
+  matrix and roadmap. The editor's 30 Hz `timerCallback` polls `getTotalNumInputChannels()` and
+  `getTotalNumOutputChannels()` and re-emits the chain snapshot when either changes.
+  `recordBuffer`/snippets capture stereo `0-1` independently of monitor output offsets.

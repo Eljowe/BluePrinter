@@ -59,6 +59,16 @@ bool MidiClockOutput::drainOnce()
             output->sendMessageNow (juce::MidiMessage (event.data, event.size));
     }
 
+    // Outbound sequencer Note-On / Note-Off messages (0074).
+    for (int i = 0; i < 64; ++i)
+    {
+        if (! queue.popNote (event))
+            break;
+        didWork = true;
+        if (output != nullptr)
+            output->sendMessageNow (juce::MidiMessage (event.data, event.size));
+    }
+
     // Transport next: a Start must reach the gear before the pulses that
     // follow it in the same block.
     if (queue.popTransport (event))
@@ -76,6 +86,16 @@ bool MidiClockOutput::drainOnce()
             output->sendMessageNow (juce::MidiMessage (event.data, event.size));
     }
 
+    // Outbound sequencer Note-On / Note-Off messages (0074).
+    for (int i = 0; i < 64; ++i)
+    {
+        if (! queue.popNote (event))
+            break;
+        didWork = true;
+        if (output != nullptr)
+            output->sendMessageNow (juce::MidiMessage (event.data, event.size));
+    }
+
     for (int i = 0; i < maxPulsesPerDrain; ++i)
     {
         // A transport command that arrives while this batch is draining goes
@@ -87,6 +107,16 @@ bool MidiClockOutput::drainOnce()
         if (! queue.pop (event))
             break;
 
+        didWork = true;
+        if (output != nullptr)
+            output->sendMessageNow (juce::MidiMessage (event.data, event.size));
+    }
+
+    // Outbound sequencer Note-On / Note-Off messages (0074).
+    for (int i = 0; i < 64; ++i)
+    {
+        if (! queue.popNote (event))
+            break;
         didWork = true;
         if (output != nullptr)
             output->sendMessageNow (juce::MidiMessage (event.data, event.size));
@@ -226,4 +256,20 @@ void MidiClockOutput::sendClock()
 void MidiClockOutput::sendProgramChange (int channel, int program)
 {
     queue.pushProgramChange (channel, program);
+}
+
+void MidiClockOutput::sendNoteOn (int channel, int note, int velocity)
+{
+    const uint8_t ch = static_cast<uint8_t> (juce::jlimit (1, 16, channel) - 1);
+    queue.pushNote (static_cast<uint8_t> (0x90u | ch),
+                    static_cast<uint8_t> (juce::jlimit (0, 127, note)),
+                    static_cast<uint8_t> (juce::jlimit (1, 127, velocity)));
+}
+
+void MidiClockOutput::sendNoteOff (int channel, int note)
+{
+    const uint8_t ch = static_cast<uint8_t> (juce::jlimit (1, 16, channel) - 1);
+    queue.pushNote (static_cast<uint8_t> (0x80u | ch),
+                    static_cast<uint8_t> (juce::jlimit (0, 127, note)),
+                    0);
 }

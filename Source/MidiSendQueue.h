@@ -133,6 +133,36 @@ public:
         return true;
     }
 
+    // Lock-free SPSC ring for outbound Note-On / Note-Off messages (0074)
+    // emitted by StepSequencer lanes targeting external MIDI hardware.
+    static constexpr int noteCapacity = 256;
+
+    bool pushNote (uint8_t status, uint8_t note, uint8_t velocity) noexcept
+    {
+        const auto write = noteWriteIndex.load (std::memory_order_relaxed);
+        const auto read  = noteReadIndex.load (std::memory_order_acquire);
+        if (write - read >= static_cast<uint32_t> (noteCapacity))
+            return false;
+
+        noteEvents[write & noteIndexMask] = Event { { status,
+                                                      static_cast<uint8_t> (note & 0x7Fu),
+                                                      static_cast<uint8_t> (velocity & 0x7Fu) }, 3 };
+        noteWriteIndex.store (write + 1, std::memory_order_release);
+        return true;
+    }
+
+    bool popNote (Event& out) noexcept
+    {
+        const auto read  = noteReadIndex.load (std::memory_order_relaxed);
+        const auto write = noteWriteIndex.load (std::memory_order_acquire);
+        if (read == write)
+            return false;
+
+        out = noteEvents[read & noteIndexMask];
+        noteReadIndex.store (read + 1, std::memory_order_release);
+        return true;
+    }
+
     // MIDI Stop status byte.
     static constexpr uint8_t midiStopStatus = 0xFC;
 
@@ -158,11 +188,16 @@ public:
     }
 
 private:
-    static constexpr uint32_t indexMask = static_cast<uint32_t> (capacity - 1);
+    static constexpr uint32_t indexMask     = static_cast<uint32_t> (capacity - 1);
+    static constexpr uint32_t noteIndexMask = static_cast<uint32_t> (noteCapacity - 1);
 
     Event events[capacity] {};
     std::atomic<uint32_t> writeIndex { 0 };
     std::atomic<uint32_t> readIndex  { 0 };
     std::atomic<uint8_t>  transportStatus { 0 };
     std::atomic<uint32_t> programChangePacked { 0 };
+
+    Event noteEvents[noteCapacity] {};
+    std::atomic<uint32_t> noteWriteIndex { 0 };
+    std::atomic<uint32_t> noteReadIndex  { 0 };
 };
