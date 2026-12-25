@@ -171,3 +171,17 @@ BP_TEST (MidiSendQueue_startKeepsQueuedPulses)
     BP_CHECK (queue.pop (e));
     BP_CHECK_EQ (static_cast<int> (firstByte (e)), 0xF8);
 }
+
+BP_TEST (MidiSendQueue_programChangeUsesOwnMailboxAndClamps)
+{
+    MidiSendQueue queue;
+    MidiSendQueue::Event e;
+    BP_CHECK (! queue.popProgramChange (e));
+
+    queue.pushProgramChange (10, 42);
+    BP_CHECK (queue.popProgramChange (e));
+    BP_CHECK_EQ (static_cast<int> (e.size), 2);
+    BP_CHECK_EQ (static_cast<int> (e.data[0]), 0xC9); // Ch 10 -> 0xC0 | 9
+    BP_CHECK_EQ (static_cast<int> (e.data[1]), 42);
+    BP_CHECK (! queue.popProgramChange (e));
+}

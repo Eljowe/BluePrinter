@@ -181,6 +181,7 @@ export function SnippetList({
   onToggleSnippetSetlist,
   onSetSetlistOrder,
   playingSnippetId,
+  playingSnippetDry = false,
   playPositionSeconds,
   melodyPlayingSource,
   melodyPlayingId,
@@ -648,6 +649,7 @@ export function SnippetList({
                     }
                   : null}
                 isPlaying={s.id === playingSnippetId}
+                isPlayingDry={s.id === playingSnippetId && playingSnippetDry}
                 playPositionSeconds={playPositionSeconds}
                 isMelodyPlaying={melodyPlayingSource === "snippet" && Number(melodyPlayingId) === s.id}
                 loopHasLoop={loopHasLoop}

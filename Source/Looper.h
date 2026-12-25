@@ -58,6 +58,14 @@ public:
 
     const std::vector<float>& getPeaks() const { return peaks; }
 
+    // Companion dry (DI) audio captured on a fresh loop (0069). Cleared on
+    // overdub, snippet load, or clear.
+    void    setDryAudio (std::shared_ptr<juce::AudioBuffer<float>> dry);
+    void    clearDryAudio();
+    bool    hasDryAudio() const { return hasDry.load (std::memory_order_acquire); }
+    std::shared_ptr<juce::AudioBuffer<float>> getDryAudio() const { return dryAudio; }
+    std::shared_ptr<juce::AudioBuffer<float>> getCroppedDryAudio() const;
+
     // Playback/capture all idle (the history edit guard).
     bool    isIdle() const;
 
@@ -170,4 +178,7 @@ private:
     std::deque<std::shared_ptr<juce::AudioBuffer<float>>> undoStack;
     std::deque<std::shared_ptr<juce::AudioBuffer<float>>> redoStack;
     size_t undoBytes = 0;
+
+    std::shared_ptr<juce::AudioBuffer<float>> dryAudio;
+    std::atomic<bool> hasDry { false };
 };

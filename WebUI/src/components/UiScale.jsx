@@ -25,8 +25,8 @@ import UiZoomControl from "./UiZoomControl";
 // content; above Fit .ui-scroll scrolls in both directions. The zoom and
 // maximise controls live outside the transformed content so they stay
 // reachable and constant-size at every zoom level.
-const DESIGN_WIDTH = 960;
-const DESIGN_HEIGHT = 620;
+const DESIGN_WIDTH = 1140;
+const DESIGN_HEIGHT = 830;
 
 const ZOOM_STORAGE_KEY = "blueprinter.uiZoom";
 const ZOOM_MIN = 40;

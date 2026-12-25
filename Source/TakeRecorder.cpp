@@ -55,6 +55,27 @@ std::shared_ptr<juce::AudioBuffer<float>> TakeRecorder::getSelectedTrimmedAudio(
     return CaptureCopy::copyRegion (*audio, getTrimStart(), getTrimEnd() - getTrimStart());
 }
 
+std::shared_ptr<juce::AudioBuffer<float>> TakeRecorder::getSelectedTakeDryAudio() const
+{
+    if (selectedIndex < 0 || selectedIndex >= static_cast<int> (takes.size()))
+        return nullptr;
+    return takes[static_cast<size_t> (selectedIndex)].dryAudio;
+}
+
+std::shared_ptr<juce::AudioBuffer<float>> TakeRecorder::getSelectedTrimmedDryAudio() const
+{
+    auto dry = getSelectedTakeDryAudio();
+    if (dry == nullptr)
+        return nullptr;
+    if (getTrimStart() == 0 && getTrimEnd() == dry->getNumSamples())
+        return dry;
+    const auto start = juce::jlimit<int64_t> (0, dry->getNumSamples(), getTrimStart());
+    const auto end = juce::jlimit<int64_t> (start, dry->getNumSamples(), getTrimEnd());
+    if (end <= start)
+        return nullptr;
+    return CaptureCopy::copyRegion (*dry, start, end - start);
+}
+
 //==============================================================================
 void TakeRecorder::armCountIn()
 {
@@ -166,9 +187,10 @@ bool TakeRecorder::renderReview (juce::AudioBuffer<float>& dest, int numSamples)
     if (! reviewPlaying.load (std::memory_order_acquire))
         return false;
 
-    const auto audio = selectedAudio;
+    const auto useDry = reviewDry.load (std::memory_order_acquire) && selectedDryAudio != nullptr;
+    const auto audio = useDry ? selectedDryAudio : selectedAudio;
     const auto start = getTrimStart();
-    const auto end = getTrimEnd();
+    const auto end = juce::jmin (getTrimEnd(), audio != nullptr ? static_cast<int64_t> (audio->getNumSamples()) : int64_t { 0 });
     if (audio == nullptr || end <= start)
     {
         stopReview();
@@ -235,10 +257,16 @@ size_t TakeRecorder::totalBytes() const
 {
     size_t bytes = 0;
     for (const auto& t : takes)
+    {
         if (t.audio != nullptr)
             bytes += static_cast<size_t> (t.audio->getNumSamples())
                    * static_cast<size_t> (t.audio->getNumChannels())
                    * sizeof (float);
+        if (t.dryAudio != nullptr)
+            bytes += static_cast<size_t> (t.dryAudio->getNumSamples())
+                   * static_cast<size_t> (t.dryAudio->getNumChannels())
+                   * sizeof (float);
+    }
     return bytes;
 }
 
@@ -253,6 +281,8 @@ void TakeRecorder::refreshSelectedAtomics()
         selectedId.store (-1, std::memory_order_release);
         selectedLength.store (0, std::memory_order_release);
         selectedAudio.reset();
+        selectedDryAudio.reset();
+        selectedHasDry.store (false, std::memory_order_release);
         selectedTrimStart.store (0, std::memory_order_release);
         selectedTrimEnd.store (0, std::memory_order_release);
         audioChanging.store (false);
@@ -263,6 +293,8 @@ void TakeRecorder::refreshSelectedAtomics()
     selectedId.store (t.id, std::memory_order_release);
     selectedLength.store (t.length, std::memory_order_release);
     selectedAudio = t.audio;
+    selectedDryAudio = t.dryAudio;
+    selectedHasDry.store (t.dryAudio != nullptr && t.dryAudio->getNumSamples() > 0, std::memory_order_release);
     selectedTrimStart.store (t.trimStart, std::memory_order_release);
     selectedTrimEnd.store (t.trimEnd, std::memory_order_release);
     reviewPos.store (t.trimStart, std::memory_order_release);
@@ -271,7 +303,8 @@ void TakeRecorder::refreshSelectedAtomics()
 }
 
 void TakeRecorder::addTake (std::shared_ptr<juce::AudioBuffer<float>> audio,
-                            int64_t length, std::vector<float> peaks)
+                            int64_t length, std::vector<float> peaks,
+                            std::shared_ptr<juce::AudioBuffer<float>> dryAudio)
 {
     if (isMutatingBlocked())
         return;
@@ -286,6 +319,8 @@ void TakeRecorder::addTake (std::shared_ptr<juce::AudioBuffer<float>> audio,
     take.trimEnd = length;
     take.peaks = std::move (peaks);
     take.audio = std::move (audio);
+    if (dryAudio != nullptr && dryAudio->getNumSamples() >= length)
+        take.dryAudio = std::move (dryAudio);
     takes.push_back (std::move (take));
 
     // Enforce the bounds, never dropping the take just added.
@@ -319,8 +354,11 @@ void TakeRecorder::replaceSelectedTake (std::shared_ptr<juce::AudioBuffer<float>
     const auto snapshotBytes = static_cast<size_t> (t.audio->getNumSamples())
                              * static_cast<size_t> (t.audio->getNumChannels()) * sizeof (float);
     if (snapshotBytes <= maxUndoBytes)
-        undoHistory.push_back ({ t.id, t.length, std::move (t.peaks), std::move (t.audio) });
+        undoHistory.push_back ({ t.id, t.length, std::move (t.peaks), std::move (t.audio), std::move (t.dryAudio) });
+    else
+        t.dryAudio.reset();
     t.audio = std::move (audio);
+    t.dryAudio.reset();
     t.length = length;
     t.peaks = std::move (peaks);
     t.trimStart = juce::jlimit<int64_t> (0, length - 1, t.trimStart);
@@ -388,6 +426,7 @@ bool TakeRecorder::undoOverdub()
         auto& t = takes[static_cast<size_t> (selectedIndex)];
         stopReview();
         t.audio = std::move (snapshot.audio);
+        t.dryAudio = std::move (snapshot.dryAudio);
         t.peaks = std::move (snapshot.peaks);
         t.length = snapshot.length;
         t.trimStart = juce::jlimit<int64_t> (0, t.length - 1, t.trimStart);

@@ -1519,6 +1519,7 @@ export function Song({
                               <span className="song-take-name">
                                 {takeLabel(take)}
                                 {active ? <span className="song-take-active">In song</span> : null}
+                                {take.dryFile ? <span className="chip chip-di" title="Clean 24-bit dry (DI) companion saved">DI</span> : null}
                               </span>
                               <span className="song-link-meta">
                                 {takeDurationSeconds(take).toFixed(1)} s
@@ -1528,6 +1529,20 @@ export function Song({
                               </span>
                             </span>
                           </button>
+                          {take.dryFile ? (
+                            <button
+                              type="button"
+                              className="song-text-btn"
+                              onClick={() => emit(FRONTEND_EVENTS.exportSongTakeDry, {
+                                songId: song.id,
+                                sectionId: section.id,
+                                takeId: take.id,
+                              })}
+                              title="Export the clean 24-bit dry (DI) file for this take"
+                            >
+                              Export DI
+                            </button>
+                          ) : null}
                           <button
                             type="button"
                             className={`song-text-btn song-take-delete ${deleteTakeConfirm === take.id ? "is-danger" : ""}`}

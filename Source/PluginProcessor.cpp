@@ -18,6 +18,7 @@
 #include "ChainRouting.h"
 #include "ChainCpuMath.h"
 #include "CaptureCopy.h"
+#include "CaptureWrite.h"
 #include "PreRollMath.h"
 #include "Tuner.h"
 #include "ChainPreset.h"
@@ -1258,6 +1259,9 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
 
     recordBuffer = std::make_unique<juce::AudioBuffer<float>> (recordChannels, maxSamples);
     recordBuffer->clear();
+    dryRecordBuffer = std::make_unique<juce::AudioBuffer<float>> (recordChannels, maxSamples);
+    dryRecordBuffer->clear();
+    disarmDryCapture();
     maxRecordSamples = maxSamples;
     takeRecorder.resetWritePos();
 
@@ -1306,6 +1310,7 @@ void BluePrinterAudioProcessor::prepareToPlay (double sampleRate, int samplesPer
     // audio thread's bounded copy loop never reallocates.
     chainMidiScratch.ensureSize (static_cast<size_t> (maxChainMidiBytes));
     chainMidiFiltered.ensureSize (static_cast<size_t> (maxChainMidiBytes));
+    midiFilterScratch.ensureSize (static_cast<size_t> (maxChainMidiBytes));
     chunkMidiIn.ensureSize (2048);
     chunkMidiOut.ensureSize (2048);
 
@@ -1642,6 +1647,11 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         chainSnapshotGeneration.fetch_add (1, std::memory_order_release);
     }
 
+    // 1a-midi. Universal MIDI footswitch Learn & auto-consume (0070/0071).
+    // Matched footswitch messages are stripped before any synth chain sees
+    // them; triggered actions are queued lock-free for timerCallback().
+    midiControllerMap.processMidiBuffer (midiMessages, midiFilterScratch);
+
     // Snapshot the pre-rendered song mix for this block. Same try-lock
     // discipline as the chain snapshot: never block the audio thread; a
     // busy lock keeps the previous block's snapshot (its shared_ptr keeps it
@@ -1755,6 +1765,26 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         const int dryCh = juce::jmin (numChannels, chainInputBuffer.getNumChannels());
         for (int ch = 0; ch < dryCh; ++ch)
             chainInputBuffer.copyFrom (ch, 0, buffer, ch, 0, numSamples);
+    }
+
+    // 1c-dry. Companion dry (DI) capture (0069): tap pristine undelayed
+    //    chainInputBuffer on fresh take, loop, and song captures. Starts at
+    //    t = 0 (matching the wet capture after its L-sample PDC skip), so
+    //    wet and dry align sample-for-sample with zero extra delay line.
+    if (dryCaptureArmed.load (std::memory_order_acquire) && dryRecordBuffer != nullptr)
+    {
+        const bool activeFresh =
+            (takeRecorder.isRecordingRequested() && ! takeRecorder.isOverdubCapture())
+            || (looper.isCaptureArmed() && ! looper.isOverdubCapture())
+            || songCapture.isCaptureArmed();
+        if (activeFresh && recordLock.tryEnter())
+        {
+            const auto pos = dryWritePos.load (std::memory_order_acquire);
+            const auto next = CaptureWrite::write (*dryRecordBuffer, pos, chainInputBuffer,
+                                                   numSamples, maxRecordSamples, 0);
+            dryWritePos.store (next, std::memory_order_release);
+            recordLock.exit();
+        }
     }
 
     // 1d. Scale the direct dry pass-through, then delay it by L so it lines
@@ -2660,12 +2690,18 @@ void BluePrinterAudioProcessor::startRecording()
     }
     takeRecorder.markOverdubPending (overdubStart);
 
-    // Stems are captured for fresh takes only; an overdub layer is not a
-    // fresh mix (0038).
+    // Stems and companion dry (DI) are captured for fresh takes only; an
+    // overdub layer is not a fresh mix (0038, 0069).
     if (overdubStart)
+    {
         stemCapture.clear();
+        disarmDryCapture();
+    }
     else
+    {
         armStemsForCapture ("take");
+        armDryCapture();
+    }
 
     if (metronomeEnabled.load (std::memory_order_acquire) && beats > 0)
     {
@@ -2723,6 +2759,7 @@ void BluePrinterAudioProcessor::setLooperRecording (bool enabled)
         {
             looper.armOverdub (countIn);
             stemCapture.clear();
+            disarmDryCapture();
         }
         else
         {
@@ -2731,6 +2768,7 @@ void BluePrinterAudioProcessor::setLooperRecording (bool enabled)
             looperSourceName.clear();
             looperSourceId = -1;
             armStemsForCapture ("loop");
+            armDryCapture();
         }
 
         if (countIn)
@@ -2856,6 +2894,8 @@ void BluePrinterAudioProcessor::trimLooperToMusicalGrid()
     // The grid-trimmed capture is the reference every future crop is measured
     // against (Looper::setCrop) so crop changes stay reversible.
     looper.setGridTrimmed (target);
+    if (auto dry = extractCapturedDry (target))
+        looper.setDryAudio (std::move (dry));
     refreshLooperPeaks();
 }
 
@@ -2926,6 +2966,11 @@ int BluePrinterAudioProcessor::saveLoopSnippet()
         else
             defaultName = "Loop " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S");
         snippet = library.addSnippet (snippetBuffer, getSampleRate(), defaultName);
+        if (snippet != nullptr)
+        {
+            if (auto dry = looper.getCroppedDryAudio())
+                library.setSnippetDryAudio (snippet->id, std::move (dry));
+        }
     }
 
     if (snippet == nullptr)
@@ -2941,9 +2986,13 @@ int BluePrinterAudioProcessor::saveLoopSnippet()
     }
     if (folder.isDirectory())
     {
-        juce::String outPath, outError;
-        if (library.saveSnippetToFolder (*snippet, folder, outPath, outError))
+        juce::String outPath, outDryPath, outError;
+        if (library.saveSnippetToFolder (*snippet, folder, outPath, outError, &outDryPath))
+        {
             library.markSaved (snippet->id, outPath);
+            if (outDryPath.isNotEmpty())
+                library.markDrySaved (snippet->id, outDryPath);
+        }
         else
         {
             juce::ScopedLock lock (libraryFolderLock);
@@ -3430,7 +3479,7 @@ void BluePrinterAudioProcessor::stopRecording()
     listeners.call ([](Listener& l) { l.transportChanged(); });
 }
 
-void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample)
+void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample, bool dry)
 {
     if (songCapture.isActive())
         return;
@@ -3453,12 +3502,30 @@ void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample)
     if (snippet == nullptr || snippet->audio == nullptr)
         return;
 
+    bool useDry = false;
+    std::shared_ptr<Snippet> playbackSource = snippet;
+    if (dry && snippet->hasDry())
+    {
+        double dryRate = snippet->sampleRate;
+        juce::String dryErr;
+        if (auto dryBuf = SnippetLibrary::loadDryAudio (*snippet, &dryRate, dryErr))
+        {
+            auto drySnippet = std::make_shared<Snippet> (*snippet);
+            drySnippet->audio = dryBuf;
+            drySnippet->numChannels = dryBuf->getNumChannels();
+            drySnippet->numSamples = dryBuf->getNumSamples();
+            drySnippet->sampleRate = dryRate;
+            playbackSource = std::move (drySnippet);
+            useDry = true;
+        }
+    }
+
     // Snippet playback takes over the transport: the song rehearsal stops
     // (0066).
     clearPracticeRunning();
 
     const auto clampedStart = static_cast<int64_t> (juce::jmax (0, startSample));
-    playbackGainDb.store (snippet->gainDb, std::memory_order_release);
+    playbackGainDb.store (useDry ? 0.0f : snippet->gainDb, std::memory_order_release);
 
     {
         const juce::ScopedLock sl (playbackLock);
@@ -3470,12 +3537,13 @@ void BluePrinterAudioProcessor::startPlayback (int snippetId, int startSample)
                                        + retireGraceRefills;
             retiredPlaybackSnippets.push_back (std::move (retired));
         }
-        playbackSnippet = std::move (snippet);
+        playbackSnippet = std::move (playbackSource);
     }
 
     playbackReadPos.store (clampedStart, std::memory_order_release);
     playbackSeekSamples.store (clampedStart, std::memory_order_release);
     playingSnippetId.store (snippetId, std::memory_order_release);
+    playingSnippetDry.store (useDry, std::memory_order_release);
     playbackActive.store (true, std::memory_order_release);
 
     listeners.call ([](Listener& l) { l.transportChanged(); });
@@ -3499,6 +3567,7 @@ void BluePrinterAudioProcessor::stopPlayback()
         return;
 
     playbackActive.store (false, std::memory_order_release);
+    playingSnippetDry.store (false, std::memory_order_release);
     playingSnippetId.store (-1, std::memory_order_release);
     playbackReadPos.store (0, std::memory_order_release);
     playbackSeekSamples.store (-1, std::memory_order_release);
@@ -3771,6 +3840,105 @@ bool BluePrinterAudioProcessor::exportSnippetToFile (int id, const juce::File& f
     return library.exportSnippetToFile (*snippet, file, applyGain, outError);
 }
 
+bool BluePrinterAudioProcessor::exportSnippetDryToFile (int id, const juce::File& file, juce::String& outError)
+{
+    auto snippet = library.findById (id);
+    if (snippet == nullptr)
+    {
+        outError = "Snippet no longer exists.";
+        return false;
+    }
+
+    double dryRate = snippet->sampleRate;
+    auto dryBuf = SnippetLibrary::loadDryAudio (*snippet, &dryRate, outError);
+    if (dryBuf == nullptr)
+        return false;
+
+    if (file.hasFileExtension (".wav") || file.getFileExtension().isEmpty())
+        return SnippetLibrary::write24BitWav (*dryBuf, dryRate, file, outError);
+
+    Snippet drySnippet;
+    drySnippet.name = snippet->name + " (DI)";
+    drySnippet.audio = dryBuf;
+    drySnippet.numChannels = dryBuf->getNumChannels();
+    drySnippet.numSamples = dryBuf->getNumSamples();
+    drySnippet.sampleRate = dryRate;
+    drySnippet.gainDb = 0.0f;
+    return SnippetLibrary::exportSnippetToFile (drySnippet, file, false, outError);
+}
+
+bool BluePrinterAudioProcessor::exportSongTakeDryToFile (const juce::String& songId,
+                                                         const juce::String& sectionId,
+                                                         const juce::String& takeId,
+                                                         const juce::File& file,
+                                                         juce::String& outError)
+{
+    const auto* song = songs.find (songId);
+    if (song == nullptr)
+    {
+        outError = "Song not found.";
+        return false;
+    }
+    const SongTake* foundTake = nullptr;
+    for (const auto& sec : song->sections)
+    {
+        if (sec.id != sectionId)
+            continue;
+        for (const auto& t : sec.takes)
+        {
+            if (t.id == takeId)
+            {
+                foundTake = &t;
+                break;
+            }
+        }
+    }
+    if (foundTake == nullptr || foundTake->dryFile.isEmpty())
+    {
+        outError = "No dry (DI) file was saved for this take.";
+        return false;
+    }
+    const auto src = songAudio.resolveTakeFile (songId, foundTake->dryFile);
+    if (src == juce::File() || ! src.existsAsFile())
+    {
+        outError = "The dry (DI) file is missing from disk.";
+        return false;
+    }
+    if (file.hasFileExtension (".wav") || file.getFileExtension().isEmpty())
+    {
+        if (! src.copyFileTo (file))
+        {
+            outError = "Could not copy dry WAV to " + file.getFullPathName();
+            return false;
+        }
+        return true;
+    }
+
+    // Re-encode to AIFF/FLAC if user chose a different lossless format.
+    juce::AudioFormatManager fm;
+    fm.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (fm.createReaderFor (src));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0)
+    {
+        outError = "Could not decode dry file.";
+        return false;
+    }
+    auto buf = std::make_shared<juce::AudioBuffer<float>> (
+        static_cast<int> (reader->numChannels),
+        static_cast<int> (reader->lengthInSamples));
+    if (! reader->read (buf.get(), 0, buf->getNumSamples(), 0, true, true))
+    {
+        outError = "Could not read dry audio.";
+        return false;
+    }
+    Snippet s;
+    s.audio = buf;
+    s.numChannels = buf->getNumChannels();
+    s.numSamples = buf->getNumSamples();
+    s.sampleRate = reader->sampleRate > 0.0 ? reader->sampleRate : foundTake->sampleRate;
+    return SnippetLibrary::exportSnippetToFile (s, file, false, outError);
+}
+
 juce::StringArray BluePrinterAudioProcessor::getSupportedExportExtensions() const
 {
     return SnippetLibrary::supportedExportExtensions();
@@ -3820,6 +3988,16 @@ void BluePrinterAudioProcessor::detectSnippetKeyAndNotes (int id)
             return;
         audio = snippet->audio;
         sampleRate = snippet->sampleRate;
+        if (snippet->hasDry())
+        {
+            double dryRate = sampleRate;
+            juce::String dryErr;
+            if (auto dryBuf = SnippetLibrary::loadDryAudio (*snippet, &dryRate, dryErr))
+            {
+                audio = std::move (dryBuf);
+                sampleRate = dryRate;
+            }
+        }
     }
 
     // Clear the existing key/notes immediately so the UI flips into the
@@ -4075,6 +4253,77 @@ void BluePrinterAudioProcessor::setDryLevel (float levelDb)
         return;
     dryLevel.store (clamped, std::memory_order_release);
     listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+void BluePrinterAudioProcessor::setSaveDryEnabled (bool enabled)
+{
+    if (saveDryEnabled.load (std::memory_order_acquire) == enabled)
+        return;
+    saveDryEnabled.store (enabled, std::memory_order_release);
+    if (auto* props = getUserState())
+    {
+        props->setValue ("saveDryEnabled", enabled);
+        props->saveIfNeeded();
+    }
+    listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+void BluePrinterAudioProcessor::setTakeReviewDry (bool enabled)
+{
+    if (takeRecorder.isReviewDry() == enabled)
+        return;
+    takeRecorder.setReviewDry (enabled);
+    listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+void BluePrinterAudioProcessor::armDryCapture()
+{
+    if (! saveDryEnabled.load (std::memory_order_acquire) || dryRecordBuffer == nullptr)
+    {
+        disarmDryCapture();
+        return;
+    }
+    {
+        const juce::ScopedLock sl (recordLock);
+        dryRecordBuffer->clear();
+    }
+    dryWritePos.store (0, std::memory_order_release);
+    dryCaptureArmed.store (true, std::memory_order_release);
+}
+
+void BluePrinterAudioProcessor::disarmDryCapture()
+{
+    dryCaptureArmed.store (false, std::memory_order_release);
+    dryWritePos.store (0, std::memory_order_release);
+}
+
+std::shared_ptr<juce::AudioBuffer<float>> BluePrinterAudioProcessor::extractCapturedDry (int64_t targetLength)
+{
+    const bool wasArmed = dryCaptureArmed.exchange (false, std::memory_order_acq_rel);
+    const auto written = dryWritePos.exchange (0, std::memory_order_acq_rel);
+    if (! wasArmed || dryRecordBuffer == nullptr || written <= 0 || targetLength <= 0)
+        return nullptr;
+
+    const int64_t copyLen = juce::jmin (written, targetLength);
+    std::shared_ptr<juce::AudioBuffer<float>> dry;
+    float peak = 0.0f;
+    {
+        const juce::ScopedLock sl (recordLock);
+        const int chCount = dryRecordBuffer->getNumChannels();
+        const int clampedCopy = static_cast<int> (juce::jmin<int64_t> (copyLen, dryRecordBuffer->getNumSamples()));
+        if (clampedCopy <= 0 || chCount <= 0)
+            return nullptr;
+        for (int ch = 0; ch < chCount; ++ch)
+            peak = juce::jmax (peak, dryRecordBuffer->getMagnitude (ch, 0, clampedCopy));
+        if (peak < 1e-5f)
+            return nullptr;
+
+        dry = std::make_shared<juce::AudioBuffer<float>> (chCount, static_cast<int> (targetLength));
+        dry->clear();
+        for (int ch = 0; ch < chCount; ++ch)
+            dry->copyFrom (ch, 0, *dryRecordBuffer, ch, 0, clampedCopy);
+    }
+    return dry;
 }
 
 void BluePrinterAudioProcessor::setOverdubLevel (float levelDb)
@@ -4681,6 +4930,7 @@ void BluePrinterAudioProcessor::startSongCapture (const juce::String& songId,
     songCaptureTarget = target;
     metronomePosition.store (0, std::memory_order_release);
     transportPosition.store (0, std::memory_order_release);
+    armDryCapture();
 
     const int beats = countInBeats.load (std::memory_order_acquire);
     if (metronomeEnabled.load (std::memory_order_acquire) && beats > 0)
@@ -4711,6 +4961,7 @@ void BluePrinterAudioProcessor::cancelSongCapture()
 {
     if (! songCapture.isActive() && songCapture.getWritePos() <= 0)
         return;
+    disarmDryCapture();
     clearSongCaptureContext();
     transportPosition.store (0, std::memory_order_release);
     metronomePosition.store (0, std::memory_order_release);
@@ -4773,10 +5024,12 @@ void BluePrinterAudioProcessor::finaliseSongCapture (bool autoStopped)
     }
 
     std::shared_ptr<juce::AudioBuffer<float>> takeAudio;
+    std::shared_ptr<juce::AudioBuffer<float>> dryAudio;
     {
         const juce::ScopedLock sl (recordLock);
         takeAudio = CaptureCopy::copyRegion (*recordBuffer, 0, static_cast<int> (captured));
     }
+    dryAudio = extractCapturedDry (captured);
 
     if (takeAudio == nullptr)
     {
@@ -4841,6 +5094,13 @@ void BluePrinterAudioProcessor::finaliseSongCapture (bool autoStopped)
     SongTake take;
     take.id = takeId;
     take.file = relativeFile;
+    if (dryAudio != nullptr && dryAudio->getNumSamples() > 0)
+    {
+        juce::String dryRel, dryErr;
+        if (songAudio.writeDryTake (songId, sectionId, takeId, *dryAudio,
+                                    currentSampleRate, dryRel, dryErr))
+            take.dryFile = dryRel;
+    }
     take.lengthSamples = takeAudio->getNumSamples();
     take.sampleRate = currentSampleRate;
     take.bars = section->bars;
@@ -5585,6 +5845,19 @@ void BluePrinterAudioProcessor::timerCallback()
     if (looper.consumeAutoStopPending())
         setLooperRecording (false);
 
+    // Stage Mode MIDI Learn & footswitch trigger dispatch (0071).
+    {
+        MidiControllerMap::Binding learned;
+        if (midiControllerMap.consumeLearned (learned))
+        {
+            persistLiveMidiBindings();
+            listeners.call ([](Listener& l) { l.liveStateChanged(); });
+        }
+        juce::String triggeredAction;
+        while (midiControllerMap.popTriggeredAction (triggeredAction))
+            handleLiveMidiAction (triggeredAction);
+    }
+
     // Flush the debounced chain save once it has been quiet for 500 ms.
     if (chainPersistPending.load (std::memory_order_acquire)
         && juce::Time::currentTimeMillis() >= chainPersistDeadline.load (std::memory_order_acquire))
@@ -5884,7 +6157,8 @@ void BluePrinterAudioProcessor::finalizeRecordingOnMessageThread()
     }
 
     auto peaks = SnippetLibrary::computePeaks (*audio, 256);
-    takeRecorder.addTake (std::move (audio), captured, std::move (peaks));
+    auto dryAudio = extractCapturedDry (captured);
+    takeRecorder.addTake (std::move (audio), captured, std::move (peaks), std::move (dryAudio));
 
     // Stems were captured in lockstep with the take, so they share its length.
     if (stemCapture.getSource() == "take")
@@ -6022,9 +6296,11 @@ void BluePrinterAudioProcessor::analyzeTakeMelody (int)
         return;
 
     // Strong ref so the worker can read the take's audio even if the take is
-    // deleted while the analysis runs. Only the selected take is exposed by
-    // the recorder, so analysis always targets it.
-    auto audio = takeRecorder.getSelectedTakeAudio();
+    // deleted while the analysis runs. Prefer the clean companion dry (DI)
+    // when available so distortion/reverb don't degrade YIN pitch tracking.
+    auto audio = takeRecorder.getSelectedTakeDryAudio();
+    if (audio == nullptr || audio->getNumSamples() <= 0)
+        audio = takeRecorder.getSelectedTakeAudio();
     if (audio == nullptr || audio->getNumSamples() <= 0)
         return;
 
@@ -6211,6 +6487,16 @@ void BluePrinterAudioProcessor::analyzeSnippetMelody (int id)
             return;
         audio = snippet->audio;
         sampleRate = snippet->sampleRate;
+        if (snippet->hasDry())
+        {
+            double dryRate = sampleRate;
+            juce::String dryErr;
+            if (auto dryBuf = SnippetLibrary::loadDryAudio (*snippet, &dryRate, dryErr))
+            {
+                audio = std::move (dryBuf);
+                sampleRate = dryRate;
+            }
+        }
     }
 
     // A fresh request supersedes any in-flight analysis of the same snippet,
@@ -6323,6 +6609,7 @@ void BluePrinterAudioProcessor::savePendingTake()
 
     const auto id = takeRecorder.getSelectedTakeId();
     auto audio = takeRecorder.getSelectedTrimmedAudio();
+    auto dryAudio = takeRecorder.getSelectedTrimmedDryAudio();
     if (audio == nullptr || audio->getNumSamples() <= 0)
     {
         takeRecorder.deleteTake (id);
@@ -6337,6 +6624,8 @@ void BluePrinterAudioProcessor::savePendingTake()
     // The take owns its audio (a private buffer), so no record lock is needed.
     auto defaultName = "Snippet " + juce::Time::getCurrentTime().formatted ("%Y-%m-%d %H:%M:%S");
     auto snippet = library.addSnippet (audio, getSampleRate(), defaultName);
+    if (snippet != nullptr && dryAudio != nullptr)
+        library.setSnippetDryAudio (snippet->id, std::move (dryAudio));
 
     // Attach the analysed melody (0054), if any, and drop the session cache:
     // the melody now lives with the library item (and its sidecar).
@@ -6375,9 +6664,13 @@ void BluePrinterAudioProcessor::savePendingTake()
         }
         if (folder.isDirectory())
         {
-            juce::String outPath, outError;
-            if (library.saveSnippetToFolder (*snippet, folder, outPath, outError))
+            juce::String outPath, outDryPath, outError;
+            if (library.saveSnippetToFolder (*snippet, folder, outPath, outError, &outDryPath))
+            {
                 library.markSaved (snippet->id, outPath);
+                if (outDryPath.isNotEmpty())
+                    library.markDrySaved (snippet->id, outDryPath);
+            }
             else
             {
                 juce::ScopedLock lock (libraryFolderLock);
@@ -6456,6 +6749,7 @@ void BluePrinterAudioProcessor::getStateInformation (juce::MemoryBlock& destData
     state.setProperty ("tunerOpen",                tunerOpen.load(),                nullptr);
     state.setProperty ("loopLevel",        loopLevel.load(),        nullptr);
     state.setProperty ("dryLevel",         dryLevel.load(),         nullptr);
+    state.setProperty ("saveDryEnabled",   saveDryEnabled.load(),   nullptr);
     state.setProperty ("overdubLevel",     overdubLevel.load(),     nullptr);
     // Monitor/output soft-clip guard (0048).
     state.setProperty ("clipGuardEnabled",   clipGuardEnabled.load(),   nullptr);
@@ -6523,6 +6817,8 @@ void BluePrinterAudioProcessor::setStateInformation (const void* data, int sizeI
             setTunerOpen (static_cast<bool> (state.getProperty ("tunerOpen", false)));
             loopLevel.store        (static_cast<float> (state.getProperty ("loopLevel",        0.0f)));
             dryLevel.store         (static_cast<float> (state.getProperty ("dryLevel",         0.0f)));
+            saveDryEnabled.store   (static_cast<bool>  (state.getProperty ("saveDryEnabled",   false)),
+                                    std::memory_order_release);
             overdubLevel.store     (static_cast<float> (state.getProperty ("overdubLevel",     0.0f)));
             {
                 // Monitor/output soft-clip guard (0048): additive properties,
@@ -6693,6 +6989,30 @@ void BluePrinterAudioProcessor::restoreUserState()
     userStateMtimeAtLaunch = props->getFile().getLastModificationTime();
 
     // 1. Library folder. Setting it auto-loads any .wav sidecars.
+    saveDryEnabled.store (props->getBoolValue ("saveDryEnabled", false), std::memory_order_release);
+    {
+        const auto midiJson = props->getValue ("liveMidiBindings");
+        if (midiJson.isNotEmpty())
+            midiControllerMap.fromJson (midiJson);
+        const auto boardJson = props->getValue ("liveSessionBoard");
+        if (boardJson.isNotEmpty())
+        {
+            const auto parsed = juce::JSON::parse (boardJson);
+            if (auto* obj = parsed.getDynamicObject())
+            {
+                activeRigId = obj->getProperty ("activeRigId").toString();
+                activeRigName = obj->getProperty ("activeRigName").toString();
+                liveScenes.clear();
+                if (const auto* sArr = obj->getProperty ("scenes").getArray())
+                    for (const auto& sv : *sArr)
+                        liveScenes.push_back (LiveRigStore::sceneFromVar (sv));
+                liveStompboxes.clear();
+                if (const auto* stArr = obj->getProperty ("stompboxes").getArray())
+                    for (const auto& stv : *stArr)
+                        liveStompboxes.push_back (LiveRigStore::stompboxFromVar (stv));
+            }
+        }
+    }
     const auto folderPath = props->getValue ("libraryFolder");
     if (folderPath.isNotEmpty())
     {
@@ -6860,6 +7180,481 @@ void BluePrinterAudioProcessor::flushPendingChainPersist()
     {
         props->setValue ("pluginChains",
                          juce::JSON::toString (chainStatePersistence->makeState(), false));
+        props->saveIfNeeded();
+    }
+}
+
+//==============================================================================
+// Stage Mode & Live Rigs (0070 / 0071)
+
+bool BluePrinterAudioProcessor::isStompboxActive (const LiveStompbox& stomp) const
+{
+    auto* chain = getChainById (stomp.chainId);
+    if (chain == nullptr)
+        return false;
+    if (stomp.target == "chainMute")
+        return ! chain->isMuted();
+    if (stomp.target == "slotBypass")
+    {
+        if (stomp.slotIndex < 0 || stomp.slotIndex >= chain->getNumPlugins())
+            return false;
+        return ! chain->isSlotBypassed (stomp.slotIndex);
+    }
+    // Default "chainInput": active when input is NOT muted (trails/spillover).
+    return ! chain->isInputMuted();
+}
+
+juce::var BluePrinterAudioProcessor::getLiveStateSnapshot() const
+{
+    auto* obj = new juce::DynamicObject();
+    obj->setProperty ("activeRigId", activeRigId);
+    obj->setProperty ("activeRigName", activeRigName);
+    obj->setProperty ("activeSceneIndex", activeSceneIndex);
+    obj->setProperty ("activeSongIndex", activeLiveSongIndex);
+    obj->setProperty ("midiLearnAction", midiControllerMap.getLearnAction());
+    obj->setProperty ("midiBindings", midiControllerMap.toVar());
+
+    juce::Array<juce::var> scenesArr;
+    for (const auto& s : liveScenes)
+        scenesArr.add (LiveRigStore::sceneToVar (s));
+    obj->setProperty ("scenes", juce::var (scenesArr));
+
+    juce::Array<juce::var> stompsArr;
+    for (const auto& st : liveStompboxes)
+    {
+        auto v = LiveRigStore::stompboxToVar (st);
+        if (auto* stObj = v.getDynamicObject())
+            stObj->setProperty ("active", isStompboxActive (st));
+        stompsArr.add (v);
+    }
+    obj->setProperty ("stompboxes", juce::var (stompsArr));
+
+    juce::Array<juce::var> rigsArr;
+    for (const auto& r : liveRigStore.listRigs())
+    {
+        auto* rObj = new juce::DynamicObject();
+        rObj->setProperty ("id", r.id);
+        rObj->setProperty ("name", r.name);
+        rObj->setProperty ("sceneCount", r.sceneCount);
+        rObj->setProperty ("stompboxCount", r.stompboxCount);
+        rigsArr.add (juce::var (rObj));
+    }
+    obj->setProperty ("rigs", juce::var (rigsArr));
+
+    // Compact chain summary for Stage Mode Edit pickers & live trails status.
+    juce::Array<juce::var> chainsArr;
+    {
+        const juce::ScopedLock sl (chainLock);
+        for (const auto& ch : chains)
+        {
+            auto* cObj = new juce::DynamicObject();
+            cObj->setProperty ("id", ch->getChainId());
+            cObj->setProperty ("name", ch->getName());
+            cObj->setProperty ("inputMuted", ch->isInputMuted());
+            cObj->setProperty ("muted", ch->isMuted());
+            cObj->setProperty ("wantsMidi", ch->wantsMidiPass());
+            cObj->setProperty ("volumeDb", static_cast<double> (ch->getVolumeDb()));
+            juce::Array<juce::var> slotArr;
+            const int numSlots = ch->getNumPlugins();
+            for (int i = 0; i < numSlots; ++i)
+            {
+                auto* sObj = new juce::DynamicObject();
+                sObj->setProperty ("name", ch->getSlotName (i));
+                sObj->setProperty ("bypassed", ch->isSlotBypassed (i));
+                slotArr.add (juce::var (sObj));
+            }
+            cObj->setProperty ("slots", juce::var (slotArr));
+            chainsArr.add (juce::var (cObj));
+        }
+    }
+    obj->setProperty ("chains", juce::var (chainsArr));
+
+    return juce::var (obj);
+}
+
+bool BluePrinterAudioProcessor::selectLiveScene (int index)
+{
+    if (index < 0 || index >= static_cast<int> (liveScenes.size()))
+        return false;
+
+    const auto& scene = liveScenes[static_cast<size_t> (index)];
+    activeSceneIndex = index;
+
+    for (const auto& ov : scene.chains)
+    {
+        auto* chain = getChainById (ov.chainId);
+        if (chain == nullptr)
+            continue;
+        chain->setInputMuted (ov.inputMuted);
+        chain->setMuted (ov.hardMuted);
+        chain->setVolumeDb (ov.volumeDb);
+        // setWantsMidi(false) automatically queues All-Notes-Off on disarm.
+        chain->setWantsMidi (ov.wantsMidi);
+        const int count = juce::jmin (chain->getNumPlugins(),
+                                      static_cast<int> (ov.slotBypasses.size()));
+        for (int i = 0; i < count; ++i)
+        {
+            const bool wantBypass = ov.slotBypasses[static_cast<size_t> (i)];
+            if (chain->isSlotBypassed (i) != wantBypass)
+                chain->setBypass (i, wantBypass);
+        }
+    }
+
+    if (scene.bpm > 0.0f)
+        setBpm (scene.bpm);
+
+    // Send outbound Program Change to drum machine before Start so hardware
+    // launches the new pattern on beat 1.
+    if (scene.drumPcProgram >= 0)
+    {
+        if (! midiClockOutput.isOpen())
+            midiClockOutput.open();
+        midiClockOutput.sendProgramChange (scene.drumPcChannel, scene.drumPcProgram);
+    }
+
+    if (scene.clockAction == "start")
+        setMidiClockEnabled (true);
+    else if (scene.clockAction == "stop")
+        setMidiClockEnabled (false);
+
+    listeners.call ([](Listener& l)
+    {
+        l.pluginChainChanged();
+        l.transportChanged();
+        l.liveStateChanged();
+    });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::captureLiveScene (int index, const juce::String& name,
+                                                  float sceneBpm, const juce::String& clockAction,
+                                                  int drumPcChannel, int drumPcProgram)
+{
+    if (index < 0 || index >= LiveRigDocument::maxScenes)
+        return false;
+
+    if (index >= static_cast<int> (liveScenes.size()))
+        liveScenes.resize (static_cast<size_t> (index + 1));
+
+    LiveScene scene;
+    scene.name = name.trim().isNotEmpty() ? name.trim().substring (0, 40)
+                                          : ("Scene " + juce::String (index + 1));
+    scene.bpm = (sceneBpm > 0.0f) ? juce::jlimit (20.0f, 300.0f, sceneBpm) : 0.0f;
+    scene.clockAction = (clockAction == "start" || clockAction == "stop")
+        ? clockAction : juce::String ("keep");
+    scene.drumPcChannel = juce::jlimit (1, 16, drumPcChannel);
+    scene.drumPcProgram = (drumPcProgram >= 0) ? juce::jlimit (0, 127, drumPcProgram) : -1;
+
+    {
+        const juce::ScopedLock sl (chainLock);
+        for (const auto& ch : chains)
+        {
+            LiveChainOverride ov;
+            ov.chainId = ch->getChainId();
+            ov.inputMuted = ch->isInputMuted();
+            ov.hardMuted = ch->isMuted();
+            ov.volumeDb = ch->getVolumeDb();
+            ov.wantsMidi = ch->wantsMidiPass();
+            const int numSlots = ch->getNumPlugins();
+            for (int i = 0; i < numSlots; ++i)
+                ov.slotBypasses.push_back (ch->isSlotBypassed (i));
+            scene.chains.push_back (std::move (ov));
+        }
+    }
+
+    liveScenes[static_cast<size_t> (index)] = std::move (scene);
+    activeSceneIndex = index;
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::updateLiveSceneMeta (int index, const juce::String& name,
+                                                     float sceneBpm, const juce::String& clockAction,
+                                                     int drumPcChannel, int drumPcProgram)
+{
+    if (index < 0 || index >= static_cast<int> (liveScenes.size()))
+        return false;
+
+    auto& scene = liveScenes[static_cast<size_t> (index)];
+    if (name.trim().isNotEmpty())
+        scene.name = name.trim().substring (0, 40);
+    scene.bpm = (sceneBpm > 0.0f) ? juce::jlimit (20.0f, 300.0f, sceneBpm) : 0.0f;
+    scene.clockAction = (clockAction == "start" || clockAction == "stop")
+        ? clockAction : juce::String ("keep");
+    scene.drumPcChannel = juce::jlimit (1, 16, drumPcChannel);
+    scene.drumPcProgram = (drumPcProgram >= 0) ? juce::jlimit (0, 127, drumPcProgram) : -1;
+
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::deleteLiveScene (int index)
+{
+    if (index < 0 || index >= static_cast<int> (liveScenes.size()))
+        return false;
+    liveScenes.erase (liveScenes.begin() + index);
+    if (activeSceneIndex == index)
+        activeSceneIndex = -1;
+    else if (activeSceneIndex > index)
+        --activeSceneIndex;
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::toggleLiveStompbox (int index)
+{
+    if (index < 0 || index >= static_cast<int> (liveStompboxes.size()))
+        return false;
+
+    const auto& stomp = liveStompboxes[static_cast<size_t> (index)];
+    auto* chain = getChainById (stomp.chainId);
+    if (chain == nullptr)
+        return false;
+
+    if (stomp.target == "chainMute")
+    {
+        chain->setMuted (! chain->isMuted());
+    }
+    else if (stomp.target == "slotBypass")
+    {
+        if (stomp.slotIndex < 0 || stomp.slotIndex >= chain->getNumPlugins())
+            return false;
+        chain->setBypass (stomp.slotIndex, ! chain->isSlotBypassed (stomp.slotIndex));
+    }
+    else
+    {
+        chain->setInputMuted (! chain->isInputMuted());
+    }
+
+    listeners.call ([](Listener& l)
+    {
+        l.pluginChainChanged();
+        l.liveStateChanged();
+    });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::setLiveStompbox (int index, const juce::String& label,
+                                                 const juce::String& target,
+                                                 const juce::String& chainId, int slotIndex)
+{
+    if (index < 0 || index >= LiveRigDocument::maxStompboxes)
+        return false;
+    if (index >= static_cast<int> (liveStompboxes.size()))
+        liveStompboxes.resize (static_cast<size_t> (index + 1));
+
+    LiveStompbox st;
+    st.label = label.trim().isNotEmpty() ? label.trim().substring (0, 32)
+                                         : ("Stomp " + juce::String (index + 1));
+    st.target = (target == "chainMute" || target == "slotBypass") ? target : juce::String ("chainInput");
+    st.chainId = chainId.trim().substring (0, 32);
+    st.slotIndex = juce::jmax (0, slotIndex);
+    liveStompboxes[static_cast<size_t> (index)] = std::move (st);
+
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::clearLiveStompbox (int index)
+{
+    if (index < 0 || index >= static_cast<int> (liveStompboxes.size()))
+        return false;
+    liveStompboxes.erase (liveStompboxes.begin() + index);
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::saveLiveRig (const juce::String& name, const juce::String& existingId,
+                                             juce::String& outId, juce::String& outError)
+{
+    LiveRigDocument doc;
+    doc.id = existingId;
+    doc.name = name;
+    doc.chainsState = chainStatePersistence->makeState();
+    doc.scenes = liveScenes;
+    doc.stompboxes = liveStompboxes;
+
+    if (! liveRigStore.saveRig (doc, outId, outError))
+        return false;
+
+    activeRigId = outId;
+    activeRigName = doc.name.trim().isNotEmpty() ? doc.name.trim() : outId;
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::loadLiveRig (const juce::String& id, juce::String& outError)
+{
+    LiveRigDocument doc;
+    if (! liveRigStore.loadRig (id, doc, outError))
+        return false;
+
+    if (! doc.chainsState.isVoid())
+        applyChainState (doc.chainsState, outError);
+
+    activeRigId = doc.id;
+    activeRigName = doc.name;
+    liveScenes = std::move (doc.scenes);
+    liveStompboxes = std::move (doc.stompboxes);
+    activeSceneIndex = liveScenes.empty() ? -1 : 0;
+    persistLiveSessionBoard();
+
+    if (activeSceneIndex == 0)
+        selectLiveScene (0);
+    else
+        listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::deleteLiveRig (const juce::String& id)
+{
+    const bool ok = liveRigStore.deleteRig (id);
+    if (ok && activeRigId == id)
+    {
+        activeRigId.clear();
+        activeRigName.clear();
+        persistLiveSessionBoard();
+    }
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return ok;
+}
+
+void BluePrinterAudioProcessor::startMidiLearn (const juce::String& action)
+{
+    midiControllerMap.startLearn (action);
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::cancelMidiLearn()
+{
+    midiControllerMap.cancelLearn();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::clearMidiBinding (const juce::String& action)
+{
+    if (midiControllerMap.clearBinding (action))
+    {
+        persistLiveMidiBindings();
+        listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    }
+}
+
+void BluePrinterAudioProcessor::setActiveLiveSongIndex (int index)
+{
+    const auto& allSongs = songs.all();
+    if (allSongs.empty() || index < 0 || index >= static_cast<int> (allSongs.size()))
+    {
+        activeLiveSongIndex = -1;
+        listeners.call ([](Listener& l) { l.liveStateChanged(); });
+        return;
+    }
+
+    activeLiveSongIndex = index;
+    const auto& song = allSongs[static_cast<size_t> (index)];
+    setBpm (song.bpm);
+    setTimeSignature (song.numerator, song.denominator);
+
+    if (song.liveRigId.isNotEmpty() && song.liveRigId != activeRigId)
+    {
+        juce::String err;
+        loadLiveRig (song.liveRigId, err);
+    }
+    if (song.defaultSceneIndex >= 0 && song.defaultSceneIndex < static_cast<int> (liveScenes.size()))
+        selectLiveScene (song.defaultSceneIndex);
+    else
+        listeners.call ([](Listener& l) { l.liveStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::navigateLive (const juce::String& target, int delta)
+{
+    if (delta == 0)
+        return;
+
+    if (target == "scene")
+    {
+        const int count = static_cast<int> (liveScenes.size());
+        if (count <= 0)
+            return;
+        int next = activeSceneIndex < 0 ? 0 : (activeSceneIndex + delta) % count;
+        if (next < 0)
+            next += count;
+        selectLiveScene (next);
+    }
+    else if (target == "song")
+    {
+        const int count = static_cast<int> (songs.all().size());
+        if (count > 0)
+        {
+            int next = activeLiveSongIndex < 0 ? 0 : (activeLiveSongIndex + delta) % count;
+            if (next < 0)
+                next += count;
+            setActiveLiveSongIndex (next);
+            return;
+        }
+        // Fallback when no songs exist: step through saved Rigs.
+        const auto rigs = liveRigStore.listRigs();
+        if (rigs.empty())
+            return;
+        int cur = -1;
+        for (size_t i = 0; i < rigs.size(); ++i)
+            if (rigs[i].id == activeRigId)
+                cur = static_cast<int> (i);
+        int next = cur < 0 ? 0 : (cur + delta) % static_cast<int> (rigs.size());
+        if (next < 0)
+            next += static_cast<int> (rigs.size());
+        juce::String err;
+        loadLiveRig (rigs[static_cast<size_t> (next)].id, err);
+    }
+}
+
+void BluePrinterAudioProcessor::handleLiveMidiAction (const juce::String& action)
+{
+    if (action == "scene:prev")
+        navigateLive ("scene", -1);
+    else if (action == "scene:next")
+        navigateLive ("scene", 1);
+    else if (action == "song:prev")
+        navigateLive ("song", -1);
+    else if (action == "song:next")
+        navigateLive ("song", 1);
+    else if (action.startsWith ("scene:"))
+        selectLiveScene (action.fromFirstOccurrenceOf ("scene:", false, false).getIntValue());
+    else if (action.startsWith ("stomp:"))
+        toggleLiveStompbox (action.fromFirstOccurrenceOf ("stomp:", false, false).getIntValue());
+}
+
+void BluePrinterAudioProcessor::persistLiveMidiBindings()
+{
+    if (auto* props = getUserState())
+    {
+        props->setValue ("liveMidiBindings", midiControllerMap.toJson());
+        props->saveIfNeeded();
+    }
+}
+
+void BluePrinterAudioProcessor::persistLiveSessionBoard()
+{
+    if (auto* props = getUserState())
+    {
+        auto* obj = new juce::DynamicObject();
+        obj->setProperty ("activeRigId", activeRigId);
+        obj->setProperty ("activeRigName", activeRigName);
+        juce::Array<juce::var> sArr;
+        for (const auto& s : liveScenes)
+            sArr.add (LiveRigStore::sceneToVar (s));
+        obj->setProperty ("scenes", juce::var (sArr));
+        juce::Array<juce::var> stArr;
+        for (const auto& st : liveStompboxes)
+            stArr.add (LiveRigStore::stompboxToVar (st));
+        obj->setProperty ("stompboxes", juce::var (stArr));
+        props->setValue ("liveSessionBoard", juce::JSON::toString (juce::var (obj), false));
         props->saveIfNeeded();
     }
 }

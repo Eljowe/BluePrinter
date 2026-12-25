@@ -501,3 +501,40 @@ BP_TEST (TakeRecorder_publicationCanOverlapAudioReview)
     BP_CHECK_EQ (rec.getTrimStart(), 99);
     BP_CHECK_EQ (rec.getSelectedTakeLength(), 4096);
 }
+
+BP_TEST (TakeRecorder_dryCompanionTrimsReviewsOverdubsAndUndoes)
+{
+    TakeRecorder rec;
+    auto wet = take (1, 10, 100.0f);
+    auto dry = take (1, 10, 1.0f);
+    rec.addTake (wet, 10, {}, dry);
+    BP_CHECK (rec.hasSelectedTakeDry());
+
+    rec.setTrim (2, 7);
+    auto trimmedDry = rec.getSelectedTrimmedDryAudio();
+    BP_CHECK (trimmedDry != nullptr);
+    BP_CHECK_EQ (trimmedDry->getNumSamples(), 5);
+    BP_CHECK_NEAR (trimmedDry->getSample (0, 0), 3.0f, 0.0001f);
+
+    // Wet vs Dry review audition.
+    rec.setReviewDry (true);
+    rec.startReview();
+    juce::AudioBuffer<float> dest (1, 3);
+    BP_CHECK (rec.renderReview (dest, 3));
+    BP_CHECK_NEAR (dest.getSample (0, 0), 3.0f, 0.0001f);
+    rec.stopReview();
+
+    rec.setReviewDry (false);
+    rec.startReview();
+    BP_CHECK (rec.renderReview (dest, 3));
+    BP_CHECK_NEAR (dest.getSample (0, 0), 102.0f, 0.0001f);
+    rec.stopReview();
+
+    // Overdub clears dry; undo restores it.
+    rec.replaceSelectedTake (take (1, 10, 200.0f), 10, {});
+    BP_CHECK (! rec.hasSelectedTakeDry());
+    BP_CHECK (rec.getSelectedTakeDryAudio() == nullptr);
+    BP_CHECK (rec.undoOverdub());
+    BP_CHECK (rec.hasSelectedTakeDry());
+    BP_CHECK (rec.getSelectedTakeDryAudio() == dry);
+}

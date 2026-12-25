@@ -22,6 +22,7 @@ struct SongTake
 {
     juce::String id;          // unique within the song ("t1", "t2", ...)
     juce::String file;        // relative path under the song folder: takes/s1-t1.wav
+    juce::String dryFile;     // optional companion DI path: takes/s1-t1-dry.wav (0069)
     int64_t lengthSamples = 0;
     double sampleRate = 0.0;
     int bars = 0;             // section bars at record time
@@ -52,6 +53,8 @@ struct Song
     juce::String keyScale = "major";
     float bpm = 120.0f;
     int numerator = 4, denominator = 4;
+    juce::String liveRigId;      // optional linked live rig id (0071)
+    int defaultSceneIndex = 0;   // optional default scene (0..7)
     std::vector<SongSection> sections;
 };
 

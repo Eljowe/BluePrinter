@@ -65,7 +65,10 @@ public:
     const std::vector<float>& getSelectedTakePeaks() const;
     std::shared_ptr<juce::AudioBuffer<float>> getSelectedTakeAudio() const;
     std::shared_ptr<juce::AudioBuffer<float>> getSelectedTrimmedAudio() const;
+    std::shared_ptr<juce::AudioBuffer<float>> getSelectedTakeDryAudio() const;
+    std::shared_ptr<juce::AudioBuffer<float>> getSelectedTrimmedDryAudio() const;
     bool    hasSelectedTake() const { return selectedIndex >= 0; }
+    bool    hasSelectedTakeDry() const { return selectedHasDry.load (std::memory_order_acquire); }
 
     int     getSelectedTakeId()     const { return selectedId.load (std::memory_order_acquire); }
     int64_t getSelectedTakeLength() const { return selectedLength.load (std::memory_order_acquire); }
@@ -131,7 +134,8 @@ public:
 
     // Publish a freshly captured take; auto-selects it and enforces the bounds.
     void    addTake (std::shared_ptr<juce::AudioBuffer<float>> audio,
-                     int64_t length, std::vector<float> peaks);
+                     int64_t length, std::vector<float> peaks,
+                     std::shared_ptr<juce::AudioBuffer<float>> dryAudio = nullptr);
     // Replace the selected take's audio in place (overdub finalize), retaining
     // the old version for undo (10 snapshots / 64 MB across the take stack).
     void    replaceSelectedTake (std::shared_ptr<juce::AudioBuffer<float>> audio,
@@ -150,6 +154,8 @@ public:
     void    startReview (int64_t startSample = -1);
     void    seekReview (int64_t position);
     void    stopReview();
+    void    setReviewDry (bool enabled) { reviewDry.store (enabled, std::memory_order_release); }
+    bool    isReviewDry() const { return reviewDry.load (std::memory_order_acquire); }
 
     void    setOverdub (bool enabled) { overdub.store (enabled, std::memory_order_release); }
 
@@ -163,6 +169,7 @@ private:
         int64_t length = 0;
         std::vector<float> peaks;
         std::shared_ptr<juce::AudioBuffer<float>> audio;
+        std::shared_ptr<juce::AudioBuffer<float>> dryAudio;
         int64_t trimStart = 0;
         int64_t trimEnd = 0;
     };
@@ -173,6 +180,7 @@ private:
         int64_t length = 0;
         std::vector<float> peaks;
         std::shared_ptr<juce::AudioBuffer<float>> audio;
+        std::shared_ptr<juce::AudioBuffer<float>> dryAudio;
     };
 
     // Readers never wait. Publication waits on the message thread before
@@ -213,6 +221,9 @@ private:
     std::atomic<int>     audioReaders        { 0 };
     std::atomic<bool>    audioChanging       { false };
     std::shared_ptr<juce::AudioBuffer<float>> selectedAudio;
+    std::shared_ptr<juce::AudioBuffer<float>> selectedDryAudio;
+    std::atomic<bool>    selectedHasDry      { false };
+    std::atomic<bool>    reviewDry           { false };
     std::atomic<bool>    reviewPlaying       { false };
     std::atomic<int64_t> reviewPos           { 0 };
     std::atomic<int64_t> pendingReviewSeek   { -1 };

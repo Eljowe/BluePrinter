@@ -71,7 +71,9 @@ target_sources(BluePrinter PRIVATE
     Source/SetlistStore.cpp
     Source/SongStore.cpp
     Source/SongAudioStore.cpp
-    Source/ChainStatePersistence.cpp)
+    Source/ChainStatePersistence.cpp
+    Source/MidiControllerMap.cpp
+    Source/LiveRig.cpp)
 
 target_include_directories(BluePrinter PRIVATE
     ${CMAKE_CURRENT_BINARY_DIR})
@@ -288,6 +290,8 @@ if(BUILD_TESTING)
         Tests/test_SongCapture.cpp
         Tests/test_SongAudioStore.cpp
         Tests/test_EditorWindowMath.cpp
+        Tests/test_MidiControllerMap.cpp
+        Tests/test_LiveRig.cpp
         # Production sources under test. Kept deliberately minimal so the
         # test target never pulls in WebView2, the plugin host, or the
         # audio device layer.
@@ -307,7 +311,9 @@ if(BUILD_TESTING)
         Source/RestoreSelfHeal.cpp
         Source/StemCapture.cpp
         Source/SetlistStore.cpp
-        Source/SongStore.cpp)
+        Source/SongStore.cpp
+        Source/MidiControllerMap.cpp
+        Source/LiveRig.cpp)
 
     juce_generate_juce_header(BluePrinterTests)
 

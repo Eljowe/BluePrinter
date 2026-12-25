@@ -13,6 +13,7 @@ import { PluginChain } from "./components/PluginChain";
 import { PluginManager } from "./components/PluginManager";
 import { Looper } from "./components/Looper";
 import { Song } from "./components/Song";
+import { StageMode } from "./components/StageMode";
 import { SplashScreen } from "./components/SplashScreen";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { BACKEND_EVENTS, FRONTEND_EVENTS, emit, getInitialData, subscribe } from "./bridge";
@@ -289,9 +290,9 @@ export default function App() {
   const [libraryWidth, setLibraryWidth] = useState(() => {
     try {
       const v = Number(localStorage.getItem("bp:libraryWidth"));
-      return Number.isFinite(v) && v >= 190 && v <= 560 ? v : 300;
+      return Number.isFinite(v) && v >= 190 && v <= 560 ? v : 340;
     } catch {
-      return 300;
+      return 340;
     }
   });
   const [fxHeight, setFxHeight] = useState(() => {
@@ -814,6 +815,11 @@ export default function App() {
          captureStemsEnabled: payload.captureStemsEnabled !== undefined ? Boolean(payload.captureStemsEnabled) : prev.captureStemsEnabled,
          stemsAvailable: payload.stemsAvailable !== undefined ? Boolean(payload.stemsAvailable) : prev.stemsAvailable,
          stemSource: payload.stemSource !== undefined ? String(payload.stemSource) : prev.stemSource,
+         saveDryEnabled: payload.saveDryEnabled !== undefined ? Boolean(payload.saveDryEnabled) : prev.saveDryEnabled,
+         takeHasDry: payload.takeHasDry !== undefined ? Boolean(payload.takeHasDry) : prev.takeHasDry,
+         takeReviewDry: payload.takeReviewDry !== undefined ? Boolean(payload.takeReviewDry) : prev.takeReviewDry,
+         loopHasDry: payload.loopHasDry !== undefined ? Boolean(payload.loopHasDry) : prev.loopHasDry,
+         playingSnippetDry: payload.playingSnippetDry !== undefined ? Boolean(payload.playingSnippetDry) : prev.playingSnippetDry,
          loopUndoAvailable: payload.loopUndoAvailable !== undefined ? Boolean(payload.loopUndoAvailable) : prev.loopUndoAvailable,
          loopRedoAvailable: payload.loopRedoAvailable !== undefined ? Boolean(payload.loopRedoAvailable) : prev.loopRedoAvailable,
          maxRecordSamples: payload.maxRecordSamples !== undefined ? Number(payload.maxRecordSamples) : prev.maxRecordSamples,
@@ -1290,6 +1296,53 @@ export default function App() {
     importDroppedFiles(event.dataTransfer?.files);
   };
 
+  const [stageMode, setStageMode] = useState(false);
+  const [liveState, setLiveState] = useState({
+    activeRigId: "",
+    activeRigName: "",
+    activeSceneIndex: -1,
+    activeSongIndex: -1,
+    scenes: [],
+    stompboxes: [],
+    rigs: [],
+    midiBindings: [],
+    midiLearnAction: "",
+    chains: [],
+  });
+
+  useEffect(() => {
+    const unsubLive = subscribe(BACKEND_EVENTS.liveState, (payload) => {
+      if (payload && typeof payload === "object") setLiveState(payload);
+    });
+    emit(FRONTEND_EVENTS.getLiveState);
+    return unsubLive;
+  }, []);
+
+  if (stageMode) {
+    return (
+      <>
+        <StageMode
+          liveState={liveState}
+          transport={transport}
+          songs={songs}
+          onExit={() => setStageMode(false)}
+          onOpenTuner={() => {
+            setStageMode(false);
+            handleToolToggle("tuner", "header");
+          }}
+          onResetClip={handleResetClip}
+        />
+        {createPortal(
+          <Notification
+            notification={notification}
+            onDismiss={handleDismissNotification}
+          />,
+          document.body,
+        )}
+      </>
+    );
+  }
+
   return (
     <main className="app daw-shell">
       <header className="daw-topbar">
@@ -1319,6 +1372,14 @@ export default function App() {
         />
 
         <div className="daw-topbar-right">
+          <button
+            type="button"
+            className="btn btn-sm stage-launch-btn"
+            onClick={() => setStageMode(true)}
+            title="Switch to full-screen Stage Mode for live performance, scenes, and MIDI footswitch control"
+          >
+            Stage
+          </button>
           <PracticeTools
             host="header"
             className="header-tools"
@@ -1438,6 +1499,8 @@ export default function App() {
                 onMidiDeviceChange={handleMidiDeviceChange}
                 captureStemsEnabled={Boolean(transport.captureStemsEnabled)}
                 onCaptureStemsChange={(enabled) => emit(FRONTEND_EVENTS.setCaptureStems, { enabled })}
+                saveDryEnabled={Boolean(transport.saveDryEnabled)}
+                onSaveDryChange={(enabled) => emit(FRONTEND_EVENTS.setSaveDry, { enabled })}
               />
             </div>
 
@@ -1537,7 +1600,7 @@ export default function App() {
           tabIndex={0}
           title="Drag to resize Library panel (double-click to reset)"
           onPointerDown={beginLibraryResize}
-          onDoubleClick={() => { setLibraryWidth(300); persistSplit("bp:libraryWidth", 300); }}
+          onDoubleClick={() => { setLibraryWidth(340); persistSplit("bp:libraryWidth", 340); }}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft") { e.preventDefault(); const n = Math.min(560, libraryWidth + 20); setLibraryWidth(n); persistSplit("bp:libraryWidth", n); }
             else if (e.key === "ArrowRight") { e.preventDefault(); const n = Math.max(190, libraryWidth - 20); setLibraryWidth(n); persistSplit("bp:libraryWidth", n); }
@@ -1586,6 +1649,7 @@ export default function App() {
                 onToggleSnippetSetlist={handleToggleSnippetSetlist}
                 onSetSetlistOrder={handleSetSetlistOrder}
                 playingSnippetId={transport.playingSnippetId}
+                playingSnippetDry={Boolean(transport.playingSnippetDry)}
                 playPositionSeconds={playPositionSeconds}
                 melodyPlayingSource={transport.melodyPlayingSource}
                 melodyPlayingId={transport.melodyPlayingId}
@@ -1624,7 +1688,7 @@ export default function App() {
 
       <footer className="daw-statusbar">
         <span className="app-footer-note">
-          Takes stay in memory until saved — choose a library folder so saves have a destination.
+          Takes stay in memory until you save or discard them — pick a library folder so saves have a destination.
         </span>
         <div className="daw-statusbar-actions">
           <details className={`plugins-help ${vst3.quarantine.length > 0 ? "has-warning" : ""}`}>

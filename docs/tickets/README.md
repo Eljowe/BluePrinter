@@ -178,6 +178,15 @@ still start `needs-triage`.
 | [0066](0066-song-rehearsal-click-transport.md) | Song rehearsal: click-only transport with a live section/chord highlight | in-progress | 0065 |
 | [0067](0067-song-section-lyrics.md) | Song sections carry lyrics | in-progress | 0065 |
 | [0068](0068-song-builder-v2.md) | Song builder v2: the song owns its takes | in-progress | - |
+| [0069](0069-save-dry-di-signal.md) | Save companion dry (DI) signal alongside fresh captures | in-progress | - |
+
+### Phase 12 - Stage Mode & Live Rigs
+
+| Ticket | Title | Status | Blocked by |
+| ------ | ----- | ------ | ---------- |
+| [0070](0070-stage-mode-audio-and-rig-core.md) | Stage Mode Phase 1: Audio spillover, MIDI controller map, outbound PC and LiveRig store | in-progress | - |
+| [0071](0071-stage-mode-processor-and-bridge.md) | Stage Mode Phase 2: Processor live-rig orchestration, MIDI Learn and bridge events | in-progress | 0070 |
+| [0072](0072-stage-mode-ui.md) | Stage Mode Phase 3: Full-screen Stage Mode UI (Perform / Edit) | in-progress | 0071 |
 
 0065 is the **plan + record** scope agreed on 2026-11-21: a third Song tab with
 sections, chords, melody notes, per-section loop/take capture and attach, a

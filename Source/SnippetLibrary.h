@@ -14,6 +14,13 @@ struct Snippet
     int numChannels = 0;
     int64_t numSamples = 0;
     std::shared_ptr<const juce::AudioBuffer<float>> audio;
+    // Optional companion dry (DI) audio captured alongside a fresh take/loop (0069).
+    // In-memory before/after save; on disk it lives under `<library>/dry/` as a
+    // 24-bit WAV referenced by `dryFile` in the sidecar JSON (`dryPath` holds
+    // the resolved absolute path).
+    std::shared_ptr<const juce::AudioBuffer<float>> dryAudio;
+    juce::String dryPath;
+    bool hasDry() const { return dryAudio != nullptr || dryPath.isNotEmpty(); }
     std::vector<float> peaks;
     juce::Time creationTime;
     juce::String savedPath;
@@ -83,6 +90,10 @@ public:
     // Replace a snippet's extracted melody (0054). Message thread only.
     bool updateMelody (int id, std::vector<Snippet::MelodyNote> melody);
 
+    // Attach or update the companion dry (DI) audio buffer / saved path (0069).
+    bool setSnippetDryAudio (int id, std::shared_ptr<const juce::AudioBuffer<float>> dryAudio);
+    bool markDrySaved (int id, const juce::String& dryPath);
+
     bool markSaved (int id, const juce::String& path);
 
     std::shared_ptr<Snippet> findById (int id);
@@ -96,7 +107,20 @@ public:
     bool saveSnippetToFolder (const Snippet& snippet,
                               const juce::File& folder,
                               juce::String& outPath,
-                              juce::String& outError) const;
+                              juce::String& outError,
+                              juce::String* outDryPath = nullptr) const;
+
+    // Writes `audio` as a 24-bit WAV (used for companion dry/DI files).
+    static bool write24BitWav (const juce::AudioBuffer<float>& audio,
+                               double sampleRate,
+                               const juce::File& file,
+                               juce::String& outError);
+
+    // Returns the snippet's companion dry audio: in-memory if present,
+    // otherwise decoded from `snippet.dryPath` on demand.
+    static std::shared_ptr<juce::AudioBuffer<float>> loadDryAudio (const Snippet& snippet,
+                                                                   double* outSampleRate,
+                                                                   juce::String& outError);
 
     // Scans the given folder for .wav files and adds them to the library.
     // Each .wav may have a matching .json sidecar with metadata; if missing,

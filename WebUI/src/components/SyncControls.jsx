@@ -178,6 +178,8 @@ export function SyncControls({
   onMidiDeviceChange,
   captureStemsEnabled,
   onCaptureStemsChange,
+  saveDryEnabled,
+  onSaveDryChange,
 }) {
   const [clickOpen, setClickOpen] = useState(false);
   const devices = Array.isArray(midiOutputDeviceList) ? midiOutputDeviceList : [];
@@ -334,7 +336,7 @@ export function SyncControls({
         </label>
       </div>
 
-      <div className="sync-group sync-group--stems" role="group" aria-label="Stems">
+      <div className="sync-group sync-group--stems" role="group" aria-label="Capture extras">
         <button
           type="button"
           className={`sync-toggle ${captureStemsEnabled ? "is-on" : ""}`}
@@ -346,6 +348,18 @@ export function SyncControls({
         >
           <span className="sync-dot" aria-hidden="true" />
           Stems
+        </button>
+        <button
+          type="button"
+          className={`sync-toggle ${saveDryEnabled ? "is-on" : ""}`}
+          onClick={() => onSaveDryChange?.(!saveDryEnabled)}
+          title={saveDryEnabled
+            ? "Save DI on — fresh takes, loops and song takes also save a clean 24-bit dry (DI) companion for re-amping and cleaner pitch/key analysis."
+            : "Also save a clean 24-bit dry (DI) companion alongside fresh takes, loops and song takes."}
+          aria-pressed={Boolean(saveDryEnabled)}
+        >
+          <span className="sync-dot" aria-hidden="true" />
+          Save DI
         </button>
       </div>
     </div>

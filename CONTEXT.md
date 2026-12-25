@@ -205,6 +205,36 @@ takes. Published in the transport snapshot as `practiceRunning` (bool) and
 `practicePosition` (samples); session-only.
 _Avoid_: Playback, playthrough, song play
 
+### Stage Mode & Live Rigs (0070–0072)
+
+**Live Rig**:
+A saved live performance bundle under `%APPDATA%/Retrokielto/live-rigs/`
+containing a chain state snapshot, up to 8 **Scenes**, and up to 8
+**Stompboxes** (`Source/LiveRig.h/.cpp`). Songs can optionally reference a
+`liveRigId` and `defaultSceneIndex`.
+_Avoid_: Preset (presets are single-chain slot bundles)
+
+**Scene**:
+One instant, glitch-free live state inside a Rig: per-chain `inputMuted`
+(trails/spillover), `hardMuted`, `volumeDb`, `wantsMidi`, and per-slot bypass
+states, plus optional BPM, MIDI Clock start/stop, and outbound drum-machine
+Program Change. Never reloads plugins mid-song.
+
+**Stompbox**:
+One tactile toggle switch layered on top of the active Scene targeting a
+chain's input-mute (`chainInput`), hard-mute (`chainMute`), or a single slot's
+bypass (`slotBypass`).
+
+**Trails / Spillover** (`inputMuted`):
+Smoothly muting a chain's *input* (~6 ms linear ramp) while keeping its plugins
+running so delay and reverb tails decay naturally across Scene switches.
+
+**MIDI Learn / Auto-consume**:
+Universal footswitch binding (`Source/MidiControllerMap.h/.cpp`) for CC,
+Program Change, and Note-On messages across channels 1–16. Matched messages
+trigger Scene/Stompbox/navigation actions and are stripped from the MIDI buffer
+before chains run so pedals never trigger synth plugins.
+
 ### Session and state
 
 **Properties file**:
@@ -308,6 +338,9 @@ _Avoid_: Message, IPC event
 | Song section capture (0068) | `Source/SongCapture.h` |
 | Song model: templates, bar math, suggestions, chart (0065) | `WebUI/src/songModel.js` |
 | Song tab UI (0065) | `WebUI/src/components/Song.jsx` |
+| Live Rig / Scene / Stompbox model & store (0070) | `Source/LiveRig.h/.cpp` |
+| Universal MIDI footswitch map & Learn (0070) | `Source/MidiControllerMap.h/.cpp` |
+| Full-screen Stage Mode UI (0072) | `WebUI/src/components/StageMode.jsx` |
 | React app + components | `WebUI/src/` |
 | Bridge API | `WebUI/src/bridge.js` |
 | Chord scratchpad theory + ranking (0058) | `WebUI/src/chords.js` |
@@ -344,3 +377,7 @@ _Avoid_: Message, IPC event
 - Rehearsal is a click, not a sequencer: it advances `metronomePosition` and
   sounds the click (subject to the master click toggle), never sends MIDI and
   never changes the print, the stems or the capture.
+- Stage Mode switching never allocates or blocks on the audio thread: `inputMuted`
+  ramps smoothly (~6 ms), disarming a MIDI chain queues CC 123 (All Notes Off),
+  matched MIDI controller messages are stripped before chains see them, and
+  outbound Program Changes use the lock-free `MidiSendQueue`.

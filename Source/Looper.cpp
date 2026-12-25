@@ -129,6 +129,7 @@ void Looper::armFresh()
 void Looper::resetLoopState()
 {
     clearHistory();
+    clearDryAudio();
     autoStopPending.store (false, std::memory_order_release);
     preRollActive.store (false, std::memory_order_release);
     captureArmed.store (false, std::memory_order_release);
@@ -251,6 +252,7 @@ void Looper::setOverdub (bool enabled)
 void Looper::clear()
 {
     clearHistory();
+    clearDryAudio();
     autoStopPending.store (false, std::memory_order_release);
     preRollActive.store (false, std::memory_order_release);
     captureArmed.store (false, std::memory_order_release);
@@ -276,6 +278,7 @@ void Looper::clearHistory()
 
 void Looper::pushUndoSnapshot (const juce::AudioBuffer<float>& buffer)
 {
+    clearDryAudio();
     const auto full = fullLength.load (std::memory_order_acquire);
     if (full <= 0)
         return;
@@ -345,6 +348,39 @@ void Looper::applySnapshot (juce::AudioBuffer<float>& buffer,
     const int count = static_cast<int> (juce::jmin (full, static_cast<int64_t> (snapshot->getNumSamples())));
     for (int ch = 0; ch < channels; ++ch)
         buffer.copyFrom (ch, 0, *snapshot, ch, 0, count);
+}
+
+void Looper::setDryAudio (std::shared_ptr<juce::AudioBuffer<float>> dry)
+{
+    if (dry != nullptr && dry->getNumSamples() > 0)
+    {
+        dryAudio = std::move (dry);
+        hasDry.store (true, std::memory_order_release);
+    }
+    else
+    {
+        clearDryAudio();
+    }
+}
+
+void Looper::clearDryAudio()
+{
+    dryAudio.reset();
+    hasDry.store (false, std::memory_order_release);
+}
+
+std::shared_ptr<juce::AudioBuffer<float>> Looper::getCroppedDryAudio() const
+{
+    if (dryAudio == nullptr)
+        return nullptr;
+    const auto cropStart = start.load (std::memory_order_acquire);
+    const auto cropLen = length.load (std::memory_order_acquire);
+    if (cropLen <= 0 || cropStart < 0 || cropStart >= dryAudio->getNumSamples())
+        return nullptr;
+    const auto clampedLen = juce::jmin<int64_t> (cropLen, dryAudio->getNumSamples() - cropStart);
+    if (clampedLen <= 0)
+        return nullptr;
+    return CaptureCopy::copyRegion (*dryAudio, cropStart, clampedLen);
 }
 
 void Looper::trimHistoryStacks()

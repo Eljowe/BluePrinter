@@ -157,6 +157,24 @@ AGENTS.md. The MIDI input limitation is:
   transport snapshot ships `captureStemsEnabled`/`stemsAvailable`/`stemSource`, and the
   TakeReview/Looper show an **Export stems** button when their capture has stems.
 
+## Companion dry (DI) capture (0069)
+
+- **Save DI** (`saveDryEnabled`, persisted in `PropertiesFile` + host state, default off;
+  `frontendSetSaveDry`) arms a preallocated `dryRecordBuffer` alongside `recordBuffer` on **fresh**
+  take, loop and song captures (never overdubs). `processBlock` taps pristine, post-Input-gain,
+  undelayed `chainInputBuffer` at `sourceOffset = 0` under `recordLock.tryEnter()`, so after the wet
+  capture skips its leading `L` PDC frames both buffers start on the armed downbeat and align
+  sample-for-sample with zero extra delay line. Silent captures (peak < `1e-5`, e.g. MIDI-only) are
+  dropped on finalise.
+- **Storage & lifecycle**: Library snippets write a **24-bit WAV** into `<library>/dry/` linked via
+  `dryFile` in the sidecar JSON (invisible to `loadFromFolder`'s non-recursive scan; deleted by
+  `deleteSavedFiles`); song takes write a **24-bit WAV** at `takes/<section>-<take>-dry.wav`
+  (`SongTake::dryFile`, trashed/deleted with the take). Take review supports Wet/DI audition
+  (`frontendSetTakeReviewDry`), snippet cards support **Play DI** (`frontendStartPlayback { dry: true }`)
+  and **Export DI** (`frontendExportSnippetDry`), song takes support **Export DI**
+  (`frontendExportSongTakeDry`), and `MelodyAnalyzer` / `KeyDetector` automatically prefer the dry
+  signal when present.
+
 ## Metering, clip latches and the monitor guard (0048)
 
 - **Metering / clip latches**: `processBlock` drives four `Meter` objects (`Source/Meter.h`) —
@@ -309,6 +327,30 @@ AGENTS.md. The MIDI input limitation is:
   `juce::TemporaryFile` then an atomic rename, section deletes move audio to
   `trash/`, deleting the song removes the folder. v1 library links are
   read-only and importable.
+## Stage Mode & Live Rigs (0070–0071)
+
+- **Trails / Spillover (`PluginChain::inputMuted`)**: each chain carries an atomic `inputMuted` flag
+  (default `false`). Inside `PluginChain::processBlock`, a ~6 ms linear gain ramp attenuates the
+  chain's input buffer before running slots while keeping the plugins running, so delay/reverb tails
+  ring out naturally when a Scene or Stompbox disables a chain.
+- **Stuck-note protection (`pendingAllNotesOff`)**: calling `PluginChain::setWantsMidi(false)` when
+  a chain was previously armed sets `pendingAllNotesOff`, injecting MIDI CC 123 (All Notes Off)
+  across channels 1–16 on the next block so held synth notes never hang across Scene switches.
+- **Universal MIDI Controller Map (`Source/MidiControllerMap.h/.cpp`)**: runs in `processBlock`
+  before chains see the MIDI buffer. Supports CC (momentary rising-edge `>= 64` or latching toggle),
+  Program Change, and Note-On with per-channel filtering. Matched messages enqueue lock-free live
+  actions for the message thread and are stripped from the MIDI buffer (auto-consume) so footswitches
+  never trigger synth chains. When MIDI Learn is active, the first incoming message is captured on
+  the audio thread and bound on the message thread. Persisted in `PropertiesFile`.
+- **Outbound Program Change (`MidiSendQueue` / `MidiClockOutput`)**: `sendProgramChange(channel, program)`
+  pushes a Program Change message onto the lock-free `MidiSendQueue` drained by the existing
+  `MidiClockOutput` sender thread. When a Scene specifies `drumPcProgram >= 0`, the Program Change
+  is sent before any MIDI Clock Start so hardware drum machines switch patterns on beat 1.
+- **Live Rig Store (`Source/LiveRig.h/.cpp`)**: persists named Live Rigs (chains bundle + up to 8
+  Scenes + up to 8 Stompboxes) as JSON files under `%APPDATA%/Retrokielto/live-rigs/` using atomic
+  `TemporaryFile` writes and safe-filename guards. Loading a Rig applies its chain bundle through
+  `applyChainState` (deferred restore) and installs its Scenes and Stompboxes.
+
 ## Bus layout
 
 - **Bus layout**: `isBusesLayoutSupported` accepts 1–8 input and 1–8 output channels with the two

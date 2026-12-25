@@ -92,3 +92,50 @@ BP_TEST (SongAudioStore_rejectsUnsafePaths)
 
     root.deleteRecursively();
 }
+
+BP_TEST (SongAudioStore_dryCompanionWritesTrashesAndDeletes)
+{
+    const auto root = makeTempRoot();
+    SongAudioStore store (root);
+
+    juce::AudioBuffer<float> wet (2, 480);
+    juce::AudioBuffer<float> dry (2, 480);
+    wet.clear();
+    dry.clear();
+    for (int i = 0; i < 480; ++i)
+    {
+        wet.setSample (0, i, 0.5f);
+        dry.setSample (0, i, 0.15f);
+    }
+
+    juce::String relWet, relDry, error;
+    BP_CHECK (store.writeTake ("song1", "s1", "t1", wet, 48000.0, relWet, error));
+    BP_CHECK (store.writeDryTake ("song1", "s1", "t1", dry, 48000.0, relDry, error));
+    BP_CHECK_EQ (relDry, juce::String ("takes/s1-t1-dry.wav"));
+    BP_CHECK (store.resolveTakeFile ("song1", relDry).existsAsFile());
+
+    SongTake take;
+    take.id = "t1";
+    take.file = relWet;
+    take.dryFile = relDry;
+    take.lengthSamples = 480;
+    take.sampleRate = 48000.0;
+
+    // Trash moves both wet and dry into trash/.
+    BP_CHECK (store.trashTake ("song1", take));
+    BP_CHECK (! store.resolveTakeFile ("song1", relWet).existsAsFile());
+    BP_CHECK (! store.resolveTakeFile ("song1", relDry).existsAsFile());
+    BP_CHECK (store.getSongFolder ("song1").getChildFile ("trash").getChildFile ("s1-t1-dry.wav").existsAsFile());
+
+    // Delete removes both wet and dry.
+    BP_CHECK (store.writeTake ("song1", "s1", "t2", wet, 48000.0, relWet, error));
+    BP_CHECK (store.writeDryTake ("song1", "s1", "t2", dry, 48000.0, relDry, error));
+    take.id = "t2";
+    take.file = relWet;
+    take.dryFile = relDry;
+    BP_CHECK (store.deleteTake ("song1", take));
+    BP_CHECK (! store.resolveTakeFile ("song1", relWet).existsAsFile());
+    BP_CHECK (! store.resolveTakeFile ("song1", relDry).existsAsFile());
+
+    root.deleteRecursively();
+}

@@ -384,3 +384,48 @@ BP_TEST (SnippetImport_persistMetadataDoesNotWriteSidecarBesideExternalSource)
 
     dir.deleteRecursively();
 }
+
+BP_TEST (SnippetLibrary_dryCompanionSavesLoadsWithoutDuplicatingAndDeletes)
+{
+    const auto dir = makeTempDir ("dry-companion");
+
+    SnippetLibrary writer;
+    auto snippet = writer.addSnippet (makeBuffer (2, 256, 0.6f), 48000.0, "riff");
+    BP_CHECK (snippet != nullptr);
+    auto dryBuf = makeBuffer (2, 256, 0.2f);
+    BP_CHECK (writer.setSnippetDryAudio (snippet->id, dryBuf));
+
+    juce::String savedPath, savedDryPath, error;
+    BP_CHECK (writer.saveSnippetToFolder (*snippet, dir, savedPath, error, &savedDryPath));
+    BP_CHECK (savedDryPath.isNotEmpty());
+    BP_CHECK (juce::File (savedDryPath).existsAsFile());
+    BP_CHECK (writer.markSaved (snippet->id, savedPath));
+    BP_CHECK (writer.markDrySaved (snippet->id, savedDryPath));
+
+    // Re-persisting metadata after an edit must keep dryFile intact.
+    BP_CHECK (writer.updateMeta (snippet->id, "riff renamed", "notes"));
+    BP_CHECK (writer.persistMetadata (snippet->id));
+
+    // Loading the folder must load only 1 snippet (dry/*.wav not duplicated)
+    // and restore its dryPath + loadDryAudio().
+    SnippetLibrary reader;
+    BP_CHECK (reader.loadFromFolder (dir, error));
+    BP_CHECK_EQ (reader.numSnippets(), 1);
+    auto loaded = reader.snapshot()[0];
+    BP_CHECK (loaded->hasDry());
+    BP_CHECK_EQ (loaded->dryPath, savedDryPath);
+
+    double dryRate = 0.0;
+    auto loadedDry = SnippetLibrary::loadDryAudio (*loaded, &dryRate, error);
+    BP_CHECK (loadedDry != nullptr);
+    BP_CHECK_EQ (loadedDry->getNumSamples(), 256);
+    BP_CHECK_NEAR (dryRate, 48000.0, 0.01);
+    BP_CHECK_NEAR (loadedDry->getSample (0, 10), 0.2f, 0.001f);
+
+    // deleteSavedFiles removes main WAV, JSON, and companion dry WAV.
+    BP_CHECK (SnippetLibrary::deleteSavedFiles (*loaded));
+    BP_CHECK (! juce::File (savedPath).existsAsFile());
+    BP_CHECK (! juce::File (savedDryPath).existsAsFile());
+
+    dir.deleteRecursively();
+}

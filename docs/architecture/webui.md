@@ -435,3 +435,29 @@ behaviour.
   `Tests/test_SongStore.cpp`, `WebUI/src/songModel.js`, `WebUI/src/components/Song.jsx`,
   `Tests/check-song-model.mjs`, `docs/adr/0008-song-builder-is-a-plan.md`,
   `docs/adr/0009-rehearsal-is-a-click-not-a-sequencer.md`.
+
+## Companion dry (DI) controls (0069)
+
+- **Save DI** toggle pill in `SyncControls.jsx` (`frontendSetSaveDry`).
+- **TakeReview**: shows a **Listen: Wet / DI** audition toggle (`frontendSetTakeReviewDry`) when
+  the selected take has a companion dry buffer (`takeHasDry`).
+- **SnippetCard**: shows a **DI** badge, **Play DI / Stop DI** (`frontendStartPlayback { dry: true }`),
+  and **Export DI** (`frontendExportSnippetDry`) when `hasDry` is true.
+- **Song**: shows a **DI** badge and **Export DI** (`frontendExportSongTakeDry`) per song take.
+
+## Stage Mode UI (0072)
+
+- **Header toggle (`App.jsx`)**: a **Stage Mode** button switches the workspace into the full-screen
+  `StageMode.jsx` performance surface (and exits back to Studio via the header button or `Esc`).
+- **Perform vs. Edit mode**: **Perform** locks out destructive edits so pads and stompboxes switch
+  immediately on click; **Edit** exposes Scene capture/metadata (BPM, MIDI Clock start/stop/keep,
+  outbound Drum PC channel/program), Stompbox target/chain/slot configuration, per-action **MIDI Learn**
+  / clear binding controls, and the **Rig Manager** drawer (save/load/delete named Rigs and link a
+  Rig + default Scene to the active Song).
+- **Bridge events**: `frontendLiveSelectScene`, `frontendLiveCaptureScene`,
+  `frontendLiveUpdateScene`, `frontendLiveDeleteScene`, `frontendLiveToggleStompbox`,
+  `frontendLiveSetStompbox`, `frontendLiveClearStompbox`, `frontendLiveSaveRig`,
+  `frontendLiveLoadRig`, `frontendLiveDeleteRig`, `frontendLiveMidiLearnStart`,
+  `frontendLiveMidiLearnCancel`, `frontendLiveMidiClearBinding`, `frontendLiveNavigate`. Live rig
+  state is pushed on a dedicated `backendLiveState` event so the 30 Hz `backendTransport` payload
+  stays lean.

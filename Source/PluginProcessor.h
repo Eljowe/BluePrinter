@@ -31,6 +31,8 @@
 #include "ChainStatePersistence.h"
 #include "DelayCompensation.h"
 #include "DelayLine.h"
+#include "MidiControllerMap.h"
+#include "LiveRig.h"
 #include <deque>
 #include <map>
 #include <set>
@@ -128,12 +130,14 @@ public:
 
     // `startSample` optionally starts the snippet partway through (clamped
     // by the audio thread) so the UI can click a waveform to play from there.
-    void startPlayback (int snippetId, int startSample = 0);
+    // `dry` plays the snippet's companion 24-bit DI file when present (0069).
+    void startPlayback (int snippetId, int startSample = 0, bool dry = false);
     void stopPlayback();
     // Jump the currently-playing snippet to `sample` (message thread; the
     // audio thread applies it next block). No-op when nothing is playing.
     void setPlaybackPosition (int sample);
     bool isPlaybackActive() const { return playbackActive.load (std::memory_order_acquire); }
+    bool isPlayingSnippetDry() const { return playingSnippetDry.load (std::memory_order_acquire); }
 
     // Take review. Every stopped take is retained in a bounded stack (0037)
     // and is NOT saved automatically: each can be auditioned, then explicitly
@@ -150,6 +154,12 @@ public:
     int64_t getTakeTrimStart() const { return takeRecorder.getTrimStart(); }
     int64_t getTakeTrimEnd() const { return takeRecorder.getTrimEnd(); }
     bool isTakeUndoAvailable() const { return takeRecorder.canUndoOverdub(); }
+    bool isTakeHasDry() const { return takeRecorder.hasSelectedTakeDry(); }
+    bool isTakeReviewDry() const { return takeRecorder.isReviewDry(); }
+    void setTakeReviewDry (bool enabled);
+    bool isLoopHasDry() const { return looper.hasDryAudio(); }
+    bool isSaveDryEnabled() const { return saveDryEnabled.load (std::memory_order_acquire); }
+    void setSaveDryEnabled (bool enabled);
     void setTakePlayback (bool enabled, int64_t startSample = -1);
     void setTakePlaybackPosition (int64_t position);
     void setTakeTrim (int64_t startSample, int64_t endSample);
@@ -229,6 +239,10 @@ public:
     // into the exported audio (the library's own save never does). Returns
     // false and sets outError on failure.
     bool exportSnippetToFile (int id, const juce::File& file, bool applyGain, juce::String& outError);
+    bool exportSnippetDryToFile (int id, const juce::File& file, juce::String& outError);
+    bool exportSongTakeDryToFile (const juce::String& songId, const juce::String& sectionId,
+                                  const juce::String& takeId, const juce::File& file,
+                                  juce::String& outError);
 
     // Extensions this build can export to (.wav, .aiff, .flac).
     juce::StringArray getSupportedExportExtensions() const;
@@ -760,7 +774,30 @@ public:
         virtual void libraryChanged() {}
         virtual void transportChanged() {}
         virtual void pluginChainChanged() {}
+        virtual void liveStateChanged() {}
     };
+
+    // Stage Mode & Live Rigs (0070/0071). Message thread only.
+    juce::var getLiveStateSnapshot() const;
+    bool selectLiveScene (int index);
+    bool captureLiveScene (int index, const juce::String& name, float bpm,
+                           const juce::String& clockAction, int drumPcChannel, int drumPcProgram);
+    bool updateLiveSceneMeta (int index, const juce::String& name, float bpm,
+                              const juce::String& clockAction, int drumPcChannel, int drumPcProgram);
+    bool deleteLiveScene (int index);
+    bool toggleLiveStompbox (int index);
+    bool setLiveStompbox (int index, const juce::String& label, const juce::String& target,
+                          const juce::String& chainId, int slotIndex);
+    bool clearLiveStompbox (int index);
+    bool saveLiveRig (const juce::String& name, const juce::String& existingId,
+                      juce::String& outId, juce::String& outError);
+    bool loadLiveRig (const juce::String& id, juce::String& outError);
+    bool deleteLiveRig (const juce::String& id);
+    void startMidiLearn (const juce::String& action);
+    void cancelMidiLearn();
+    void clearMidiBinding (const juce::String& action);
+    void navigateLive (const juce::String& target, int delta);
+    void setActiveLiveSongIndex (int index);
     void addListener (Listener* l) { listeners.add (l); }
     void removeListener (Listener* l) { listeners.remove (l); }
 
@@ -1055,6 +1092,7 @@ private:
     std::set<int>      snippetMelodyAnalysing;
 
     std::atomic<bool> playbackActive { false };
+    std::atomic<bool> playingSnippetDry { false };
     std::atomic<int> playingSnippetId { -1 };
     std::atomic<int64_t> playbackReadPos { 0 };
     // Pending seek target in samples (-1 = none), applied by the audio
@@ -1125,6 +1163,32 @@ private:
     std::atomic<bool> captureStemsEnabled { false };
     void armStemsForCapture (const juce::String& source);
     void finaliseStems (int64_t length);
+
+    // Companion dry (DI) capture (0069). Preallocated alongside recordBuffer
+    // in prepareToPlay; taps pristine undelayed chainInputBuffer on fresh
+    // take, loop, and song captures.
+    std::unique_ptr<juce::AudioBuffer<float>> dryRecordBuffer;
+    std::atomic<bool> saveDryEnabled { false };
+    std::atomic<bool> dryCaptureArmed { false };
+    std::atomic<int64_t> dryWritePos { 0 };
+    void armDryCapture();
+    void disarmDryCapture();
+    std::shared_ptr<juce::AudioBuffer<float>> extractCapturedDry (int64_t targetLength);
+
+    // Stage Mode & Live Rigs (0070/0071).
+    MidiControllerMap midiControllerMap;
+    juce::MidiBuffer  midiFilterScratch; // preallocated in prepareToPlay
+    LiveRigStore      liveRigStore;
+    juce::String      activeRigId;
+    juce::String      activeRigName;
+    int               activeSceneIndex = -1;
+    int               activeLiveSongIndex = -1;
+    std::vector<LiveScene>    liveScenes;
+    std::vector<LiveStompbox> liveStompboxes;
+    void handleLiveMidiAction (const juce::String& action);
+    void persistLiveMidiBindings();
+    void persistLiveSessionBoard();
+    bool isStompboxActive (const LiveStompbox& stomp) const;
 
     void updateLoopClipLatch();
     bool canEditLoopHistory() const;

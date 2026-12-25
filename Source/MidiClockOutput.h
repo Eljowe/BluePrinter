@@ -48,6 +48,9 @@ public:
     void sendStart();
     void sendStop();
     void sendClock();
+    // Send a 2-byte MIDI Program Change (channel 1..16, program 0..127) to the
+    // selected hardware output device (e.g. drum machine pattern change, 0070).
+    void sendProgramChange (int channel, int program);
 
 private:
     // Sender thread: drains the queue and performs the real sends.

@@ -72,9 +72,16 @@ public:
     // Whether this chain's plugins receive the MIDI buffer. The MIDI
     // chain defaults to true; the audio FX chain defaults to false (MIDI
     // there is opt-in via the UI toggle). Set on the message thread,
-    // read on the audio thread.
-    void setWantsMidi (bool wants) { wantsMidi.store (wants); }
+    // read on the audio thread. Disarming queues All-Notes-Off so held
+    // synth notes never stick during live scene switches (0070).
+    void setWantsMidi (bool wants)
+    {
+        const bool prev = wantsMidi.exchange (wants, std::memory_order_acq_rel);
+        if (prev && ! wants)
+            pendingAllNotesOff.store (true, std::memory_order_release);
+    }
     bool wantsMidiPass() const { return wantsMidi.load (std::memory_order_acquire); }
+    void requestAllNotesOff() { pendingAllNotesOff.store (true, std::memory_order_release); }
 
     // Stable identity (e.g. "chain0", "chain1"). Assigned by the
     // processor at creation and restored from saved state, so slots
@@ -112,6 +119,13 @@ public:
     // nor recorded.
     void setMuted (bool m) { muted.store (m); }
     bool isMuted() const { return muted.load (std::memory_order_acquire); }
+
+    // Smooth input-mute ("Trails / Spillover", 0070). Silences audio fed into
+    // the chain's plugins with a ~6 ms linear gain ramp while keeping the
+    // plugins running, so delay/reverb tails decay naturally on live scene
+    // switches instead of cutting off abruptly.
+    void setInputMuted (bool m) { inputMuted.store (m, std::memory_order_release); }
+    bool isInputMuted() const { return inputMuted.load (std::memory_order_acquire); }
 
     // Monitor-only solo/mute. These change what is HEARD but never the
     // capture: recordingMixBuffer follows the hard Mute + Record flags
@@ -470,6 +484,9 @@ private:
     std::atomic<bool>    recordOnCapture { true };
     std::atomic<float>   volumeDb { 0.0f };
     std::atomic<bool>    muted { false };
+    std::atomic<bool>    inputMuted { false };
+    std::atomic<bool>    pendingAllNotesOff { false };
+    float                currentInputGain = 1.0f; // audio thread only
     std::atomic<bool>    monitorSolo { false };
     std::atomic<bool>    monitorMuted { false };
     std::atomic<uint16_t> midiChannelsMask { 0xFFFF };

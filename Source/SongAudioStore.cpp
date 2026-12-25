@@ -172,6 +172,48 @@ bool SongAudioStore::writeTake (const juce::String& songId,
     return true;
 }
 
+bool SongAudioStore::writeDryTake (const juce::String& songId,
+                                   const juce::String& sectionId,
+                                   const juce::String& takeId,
+                                   const juce::AudioBuffer<float>& audio,
+                                   double sampleRate,
+                                   juce::String& outRelativeFile,
+                                   juce::String& outError) const
+{
+    outRelativeFile.clear();
+    outError.clear();
+
+    if (audio.getNumSamples() <= 0 || audio.getNumChannels() <= 0 || sampleRate <= 0.0)
+    {
+        outError = "The dry take has no audio.";
+        return false;
+    }
+    if (! ensureSongFolder (songId, outError))
+        return false;
+
+    const auto safeSection = sanitiseId (sectionId);
+    const auto safeTake = sanitiseId (takeId);
+    if (safeSection.isEmpty() || safeTake.isEmpty())
+    {
+        outError = "Invalid take id.";
+        return false;
+    }
+
+    const auto relative = "takes/" + safeSection + "-" + safeTake + "-dry.wav";
+    const auto finalFile = resolveTakeFile (songId, relative);
+    if (finalFile == juce::File())
+    {
+        outError = "Invalid dry take path.";
+        return false;
+    }
+
+    if (! SnippetLibrary::write24BitWav (audio, sampleRate, finalFile, outError))
+        return false;
+
+    outRelativeFile = relative;
+    return true;
+}
+
 bool SongAudioStore::loadTake (const juce::String& songId,
                                const SongTake& take,
                                double targetSampleRate,
@@ -229,26 +271,40 @@ bool SongAudioStore::loadTake (const juce::String& songId,
 bool SongAudioStore::deleteTake (const juce::String& songId, const SongTake& take) const
 {
     const auto file = resolveTakeFile (songId, take.file);
-    return file != juce::File() && (! file.existsAsFile() || file.deleteFile());
+    const bool mainOk = file != juce::File() && (! file.existsAsFile() || file.deleteFile());
+    if (take.dryFile.isNotEmpty())
+    {
+        const auto dry = resolveTakeFile (songId, take.dryFile);
+        if (dry != juce::File() && dry.existsAsFile())
+            dry.deleteFile();
+    }
+    return mainOk;
 }
 
 bool SongAudioStore::trashTake (const juce::String& songId, const SongTake& take) const
 {
     const auto file = resolveTakeFile (songId, take.file);
-    if (file == juce::File() || ! file.existsAsFile())
-        return true;
-
     const auto songFolder = getSongFolder (songId);
     auto trash = songFolder.getChildFile ("trash");
-    if (! trash.createDirectory())
-        return false;
 
-    auto target = trash.getChildFile (file.getFileName());
-    int suffix = 1;
-    while (target.existsAsFile())
-        target = trash.getChildFile (file.getFileNameWithoutExtension()
-                                     + "-" + juce::String (suffix++) + ".wav");
-    return file.moveFileTo (target);
+    auto moveToTrash = [&trash] (const juce::File& src) -> bool
+    {
+        if (src == juce::File() || ! src.existsAsFile())
+            return true;
+        if (! trash.createDirectory())
+            return false;
+        auto target = trash.getChildFile (src.getFileName());
+        int suffix = 1;
+        while (target.existsAsFile())
+            target = trash.getChildFile (src.getFileNameWithoutExtension()
+                                         + "-" + juce::String (suffix++) + ".wav");
+        return src.moveFileTo (target);
+    };
+
+    const bool mainOk = moveToTrash (file);
+    if (take.dryFile.isNotEmpty())
+        moveToTrash (resolveTakeFile (songId, take.dryFile));
+    return mainOk;
 }
 bool SongAudioStore::deleteSongFolder (const juce::String& songId) const
 {

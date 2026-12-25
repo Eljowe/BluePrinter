@@ -207,10 +207,144 @@ int SnippetLibrary::numSnippets() const
     return static_cast<int> (snippets.size());
 }
 
+bool SnippetLibrary::setSnippetDryAudio (int id, std::shared_ptr<const juce::AudioBuffer<float>> dryAudio)
+{
+    const std::lock_guard<std::mutex> lock (mutex);
+    for (auto& s : snippets)
+    {
+        if (s->id == id)
+        {
+            s->dryAudio = std::move (dryAudio);
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SnippetLibrary::markDrySaved (int id, const juce::String& dryPath)
+{
+    const std::lock_guard<std::mutex> lock (mutex);
+    for (auto& s : snippets)
+    {
+        if (s->id == id)
+        {
+            s->dryPath = dryPath;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool SnippetLibrary::write24BitWav (const juce::AudioBuffer<float>& audio,
+                                    double sampleRate,
+                                    const juce::File& file,
+                                    juce::String& outError)
+{
+    if (audio.getNumSamples() <= 0 || audio.getNumChannels() <= 0 || sampleRate <= 0.0)
+    {
+        outError = "No audio data to write.";
+        return false;
+    }
+
+    auto parent = file.getParentDirectory();
+    if (! parent.isDirectory() && ! parent.createDirectory())
+    {
+        outError = "Could not create folder: " + parent.getFullPathName();
+        return false;
+    }
+
+    juce::TemporaryFile temp (file);
+    {
+        juce::WavAudioFormat wavFormat;
+        std::unique_ptr<juce::FileOutputStream> stream (temp.getFile().createOutputStream());
+        if (stream == nullptr)
+        {
+            outError = "Could not open file for writing: " + file.getFullPathName();
+            return false;
+        }
+
+        auto* rawStream = stream.get();
+        std::unique_ptr<juce::AudioFormatWriter> writer (wavFormat.createWriterFor (
+            rawStream, sampleRate, static_cast<unsigned int> (audio.getNumChannels()), 24, {}, 0));
+        if (writer == nullptr)
+        {
+            outError = "Could not create 24-bit WAV writer.";
+            return false;
+        }
+
+        stream.release();
+        if (! writer->writeFromAudioSampleBuffer (audio, 0, audio.getNumSamples()))
+        {
+            outError = "Failed to write dry audio data.";
+            return false;
+        }
+    }
+
+    if (! temp.overwriteTargetFileWithTemporary())
+    {
+        outError = "Could not finalise dry audio file: " + file.getFullPathName();
+        return false;
+    }
+
+    return true;
+}
+
+std::shared_ptr<juce::AudioBuffer<float>> SnippetLibrary::loadDryAudio (const Snippet& snippet,
+                                                                        double* outSampleRate,
+                                                                        juce::String& outError)
+{
+    if (snippet.dryAudio != nullptr && snippet.dryAudio->getNumSamples() > 0)
+    {
+        if (outSampleRate != nullptr)
+            *outSampleRate = snippet.sampleRate;
+        auto copy = std::make_shared<juce::AudioBuffer<float>> (snippet.dryAudio->getNumChannels(),
+                                                                snippet.dryAudio->getNumSamples());
+        for (int ch = 0; ch < copy->getNumChannels(); ++ch)
+            copy->copyFrom (ch, 0, *snippet.dryAudio, ch, 0, copy->getNumSamples());
+        return copy;
+    }
+
+    if (snippet.dryPath.isEmpty())
+    {
+        outError = "No dry audio available for this snippet.";
+        return nullptr;
+    }
+
+    juce::File dryFile (snippet.dryPath);
+    if (! dryFile.existsAsFile())
+    {
+        outError = "Dry audio file is missing: " + dryFile.getFullPathName();
+        return nullptr;
+    }
+
+    juce::AudioFormatManager formatManager;
+    formatManager.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader (formatManager.createReaderFor (dryFile));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels == 0)
+    {
+        outError = "Could not decode dry audio file.";
+        return nullptr;
+    }
+
+    const int numChannels = static_cast<int> (reader->numChannels);
+    const int numSamples = static_cast<int> (juce::jmin<int64_t> (reader->lengthInSamples, 1800LL * 192000LL));
+    auto buffer = std::make_shared<juce::AudioBuffer<float>> (numChannels, numSamples);
+    if (! reader->read (buffer.get(), 0, numSamples, 0, true, true))
+    {
+        outError = "Failed to read dry audio samples.";
+        return nullptr;
+    }
+
+    if (outSampleRate != nullptr)
+        *outSampleRate = reader->sampleRate > 0.0 ? reader->sampleRate : snippet.sampleRate;
+    return buffer;
+}
+
 bool SnippetLibrary::saveSnippetToFolder (const Snippet& snippet,
                                           const juce::File& folder,
                                           juce::String& outPath,
-                                          juce::String& outError) const
+                                          juce::String& outError,
+                                          juce::String* outDryPath) const
 {
     if (snippet.audio == nullptr)
     {
@@ -268,8 +402,22 @@ bool SnippetLibrary::saveSnippetToFolder (const Snippet& snippet,
         }
     }
 
+    Snippet snippetForMeta = snippet;
+    if (snippet.dryAudio != nullptr && snippet.dryAudio->getNumSamples() > 0)
+    {
+        auto dryFolder = folder.getChildFile ("dry");
+        auto dryFile = dryFolder.getChildFile (audioFile.getFileNameWithoutExtension() + "-dry.wav");
+        juce::String dryError;
+        if (write24BitWav (*snippet.dryAudio, snippet.sampleRate, dryFile, dryError))
+        {
+            snippetForMeta.dryPath = dryFile.getFullPathName();
+            if (outDryPath != nullptr)
+                *outDryPath = snippetForMeta.dryPath;
+        }
+    }
+
     auto jsonFile = audioFile.getSiblingFile (audioFile.getFileNameWithoutExtension() + ".json");
-    if (! writeMetadataFile (snippet, jsonFile))
+    if (! writeMetadataFile (snippetForMeta, jsonFile))
     {
         outError = "Could not write metadata sidecar: " + jsonFile.getFullPathName();
         return false;
@@ -344,6 +492,7 @@ bool SnippetLibrary::loadFromFolder (const juce::File& folder, juce::String& out
         juce::String color;
         float gainDb = 0.0f;
         bool favourite = false;
+        juce::String dryPath;
 
         auto jsonFile = audioFile.getSiblingFile (audioFile.getFileNameWithoutExtension() + ".json");
         if (jsonFile.existsAsFile())
@@ -397,11 +546,21 @@ bool SnippetLibrary::loadFromFolder (const juce::File& folder, juce::String& out
                     if (parsedTime.toMilliseconds() > 0)
                         creationTime = parsedTime;
                 }
+
+                auto dryRel = obj->getProperty ("dryFile").toString().trim();
+                if (dryRel.isNotEmpty() && ! dryRel.contains ("..") && ! dryRel.startsWith ("/")
+                    && ! dryRel.contains ("\\") && ! dryRel.contains (":"))
+                {
+                    auto resolvedDry = folder.getChildFile (dryRel);
+                    if (resolvedDry.isAChildOf (folder) && resolvedDry.existsAsFile())
+                        dryPath = resolvedDry.getFullPathName();
+                }
             }
         }
 
         auto snippet = std::make_shared<Snippet>();
         snippet->audio        = buffer;
+        snippet->dryPath      = dryPath;
         snippet->sampleRate   = reader->sampleRate > 0.0 ? reader->sampleRate : 44100.0;
         snippet->numChannels  = numChannels;
         snippet->numSamples   = numSamples;
@@ -496,6 +655,14 @@ bool SnippetLibrary::deleteSavedFiles (const Snippet& snippet)
     if (jsonFile.existsAsFile())
         anyDeleted = jsonFile.deleteFile() || anyDeleted;
 
+    if (snippet.dryPath.isNotEmpty())
+    {
+        juce::File dryFile (snippet.dryPath);
+        auto libraryFolder = audioFile.getParentDirectory();
+        if (dryFile.existsAsFile() && dryFile.isAChildOf (libraryFolder))
+            anyDeleted = dryFile.deleteFile() || anyDeleted;
+    }
+
     return anyDeleted;
 }
 
@@ -512,6 +679,13 @@ bool SnippetLibrary::writeMetadataFile (const Snippet& snippet, const juce::File
     meta->setProperty ("createdAt", snippet.creationTime.toISO8601 (true));
     meta->setProperty ("audioFile", jsonFile.getSiblingFile (jsonFile.getFileNameWithoutExtension() + ".wav").getFileName());
     meta->setProperty ("format", "WAV 16-bit PCM");
+    if (snippet.dryPath.isNotEmpty())
+    {
+        juce::File dryFile (snippet.dryPath);
+        auto parentFolder = jsonFile.getParentDirectory();
+        if (dryFile.isAChildOf (parentFolder))
+            meta->setProperty ("dryFile", dryFile.getRelativePathFrom (parentFolder).replaceCharacter ('\\', '/'));
+    }
     if (snippet.key.isNotEmpty())
     {
         meta->setProperty ("key", snippet.key);

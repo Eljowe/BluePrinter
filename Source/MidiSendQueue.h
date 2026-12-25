@@ -111,6 +111,28 @@ public:
         return transportStatus.load (std::memory_order_acquire) != 0;
     }
 
+    // One-slot lock-free Program Change mailbox (0070) for hardware drum
+    // machine pattern switching. Packed as (1 << 16) | (status << 8) | program.
+    void pushProgramChange (int channel1Based, int program0To127) noexcept
+    {
+        const uint8_t ch = static_cast<uint8_t> (juce::jlimit (1, 16, channel1Based) - 1);
+        const uint8_t status = static_cast<uint8_t> (0xC0u | ch);
+        const uint8_t prog = static_cast<uint8_t> (juce::jlimit (0, 127, program0To127));
+        const uint32_t packed = (1u << 16) | (static_cast<uint32_t> (status) << 8) | prog;
+        programChangePacked.store (packed, std::memory_order_release);
+    }
+
+    bool popProgramChange (Event& out) noexcept
+    {
+        const uint32_t packed = programChangePacked.exchange (0u, std::memory_order_acq_rel);
+        if (packed == 0u)
+            return false;
+
+        out = Event { { static_cast<uint8_t> ((packed >> 8) & 0xFFu),
+                        static_cast<uint8_t> (packed & 0x7Fu), 0 }, 2 };
+        return true;
+    }
+
     // MIDI Stop status byte.
     static constexpr uint8_t midiStopStatus = 0xFC;
 
@@ -142,4 +164,5 @@ private:
     std::atomic<uint32_t> writeIndex { 0 };
     std::atomic<uint32_t> readIndex  { 0 };
     std::atomic<uint8_t>  transportStatus { 0 };
+    std::atomic<uint32_t> programChangePacked { 0 };
 };

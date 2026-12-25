@@ -27,6 +27,7 @@ export function SnippetCard({
   onToggleSnippetSetlist,
   reorderContext,
   isPlaying,
+  isPlayingDry = false,
   playPositionSeconds,
   isMelodyPlaying = false,
   loopHasLoop = false,
@@ -216,6 +217,15 @@ export function SnippetCard({
     emit(FRONTEND_EVENTS.exportSnippet, { id: snippet.id });
   };
 
+  const handleExportDry = () => {
+    emit(FRONTEND_EVENTS.exportSnippetDry, { id: snippet.id });
+  };
+
+  const handlePlayDry = () => {
+    if (isPlaying && isPlayingDry) emit(FRONTEND_EVENTS.stopPlayback);
+    else emit(FRONTEND_EVENTS.startPlayback, { id: snippet.id, dry: true });
+  };
+
   const handleReveal = () => {
     emit(FRONTEND_EVENTS.revealSnippet, { id: snippet.id });
   };
@@ -334,6 +344,14 @@ export function SnippetCard({
               aria-label={keyTitle}
             >
               {snippet.key}
+            </span>
+          ) : null}
+          {snippet.hasDry ? (
+            <span
+              className="chip chip-di"
+              title="Clean 24-bit dry (DI) companion saved"
+            >
+              DI
             </span>
           ) : null}
           {hasNotes ? (
@@ -642,6 +660,28 @@ export function SnippetCard({
                 <IconArrowDown size={13} />
                 Export
               </button>
+              {snippet.hasDry ? (
+                <>
+                  <button
+                    type="button"
+                    className={`btn btn-sm ${isPlaying && isPlayingDry ? "is-active" : ""}`}
+                    onClick={handlePlayDry}
+                    title="Audition the clean dry (DI) companion recording"
+                  >
+                    {isPlaying && isPlayingDry ? <IconStop size={13} /> : <IconPlay size={13} />}
+                    {isPlaying && isPlayingDry ? "Stop DI" : "Play DI"}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={handleExportDry}
+                    title="Export the clean 24-bit dry (DI) companion file"
+                  >
+                    <IconArrowDown size={13} />
+                    Export DI
+                  </button>
+                </>
+              ) : null}
               <button
                 type="button"
                 className="btn btn-sm"

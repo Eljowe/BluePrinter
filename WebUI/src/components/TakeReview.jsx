@@ -16,6 +16,8 @@ export function TakeReview({ transport }) {
     || Boolean(transport?.looperRecording) || Boolean(transport?.looperPreRoll);
   const playing = Boolean(transport?.takePlaying);
   const overdub = Boolean(transport?.takeOverdub);
+  const takeHasDry = Boolean(transport?.takeHasDry);
+  const takeReviewDry = Boolean(transport?.takeReviewDry);
   const sampleRate = Number(transport?.recordingSampleRate ?? 0);
   const loopCapture = Boolean(transport?.looperRecording) || Boolean(transport?.looperPreRoll);
 
@@ -125,6 +127,20 @@ export function TakeReview({ transport }) {
         >
           {playing ? <IconStop size={13} /> : <IconPlay size={13} />} {playing ? "Stop take" : "Play take"}
         </button>
+        {takeHasDry ? (
+          <button
+            type="button"
+            className={`btn btn-ghost btn-sm ${takeReviewDry ? "is-active" : ""}`}
+            disabled={recording}
+            aria-pressed={takeReviewDry}
+            onClick={() => emit(FRONTEND_EVENTS.setTakeReviewDry, { enabled: !takeReviewDry })}
+            title={takeReviewDry
+              ? "Auditioning the clean dry (DI) companion — click to switch back to the processed mix"
+              : "Switch take audition to the clean dry (DI) companion"}
+          >
+            {takeReviewDry ? "Listen: DI" : "Listen: Wet"}
+          </button>
+        ) : null}
         <button
           type="button"
           className="btn btn-ghost btn-sm"

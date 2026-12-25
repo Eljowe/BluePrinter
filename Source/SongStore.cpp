@@ -161,6 +161,7 @@ std::vector<SongTake> sanitiseTakes (const std::vector<SongTake>& takes)
         ids.push_back (entry.id);
 
         entry.file = take.file;
+        entry.dryFile = isSafeTakeFile (take.dryFile) ? take.dryFile : juce::String();
         entry.lengthSamples = juce::jlimit (static_cast<int64_t> (1),
                                             static_cast<int64_t> (10000000000LL),
                                             take.lengthSamples);
@@ -186,6 +187,8 @@ Song sanitiseSong (const Song& input)
     song.keyRoot = clampInt (input.keyRoot, 0, 11);
     song.keyScale = input.keyScale == "minor" ? "minor" : "major";
     song.bpm = juce::jlimit (20.0f, 300.0f, input.bpm);
+    song.liveRigId = sanitiseId (input.liveRigId, 48);
+    song.defaultSceneIndex = clampInt (input.defaultSceneIndex, 0, 7);
 
     const int numerator = clampInt (input.numerator, 1, 16);
     song.numerator = numerator;
@@ -467,6 +470,9 @@ juce::String SongStore::toJson() const
         obj->setProperty ("bpm", static_cast<double> (song.bpm));
         obj->setProperty ("numerator", song.numerator);
         obj->setProperty ("denominator", song.denominator);
+        if (song.liveRigId.isNotEmpty())
+            obj->setProperty ("liveRigId", song.liveRigId);
+        obj->setProperty ("defaultSceneIndex", song.defaultSceneIndex);
 
         juce::Array<juce::var> sections;
         for (const auto& section : song.sections)
@@ -498,6 +504,8 @@ juce::String SongStore::toJson() const
                 auto* takeObj = new juce::DynamicObject();
                 takeObj->setProperty ("id", take.id);
                 takeObj->setProperty ("file", take.file);
+                if (take.dryFile.isNotEmpty())
+                    takeObj->setProperty ("dryFile", take.dryFile);
                 takeObj->setProperty ("lengthSamples", static_cast<double> (take.lengthSamples));
                 takeObj->setProperty ("sampleRate", take.sampleRate);
                 takeObj->setProperty ("bars", take.bars);
@@ -550,6 +558,8 @@ void SongStore::fromJson (const juce::String& json)
         song.bpm = static_cast<float> (readDouble (*obj, "bpm", 120.0));
         song.numerator = readInt (*obj, "numerator", 4);
         song.denominator = readInt (*obj, "denominator", 4);
+        song.liveRigId = readString (*obj, "liveRigId");
+        song.defaultSceneIndex = readInt (*obj, "defaultSceneIndex", 0);
 
         if (const auto* sections = obj->getProperty ("sections").getArray())
         {
@@ -581,6 +591,7 @@ void SongStore::fromJson (const juce::String& json)
                         SongTake take;
                         take.id = readString (*takeObj, "id");
                         take.file = readString (*takeObj, "file");
+                        take.dryFile = readString (*takeObj, "dryFile");
                         take.lengthSamples = static_cast<int64_t> (readDouble (*takeObj, "lengthSamples", 0.0));
                         take.sampleRate = readDouble (*takeObj, "sampleRate", 0.0);
                         take.bars = readInt (*takeObj, "bars", 0);

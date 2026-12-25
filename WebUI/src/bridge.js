@@ -61,6 +61,14 @@ export const FRONTEND_EVENTS = {
   // stems as one file per chain (+ dry).
   setCaptureStems: "frontendSetCaptureStems",
   exportStems: "frontendExportStems",
+  // Companion dry / DI capture (0069): { enabled } toggles persisted DI
+  // capture; setTakeReviewDry { enabled } switches take-review Wet/Dry;
+  // exportSnippetDry { id } and exportSongTakeDry { songId, sectionId, takeId }
+  // export the companion 24-bit DI audio.
+  setSaveDry: "frontendSetSaveDry",
+  setTakeReviewDry: "frontendSetTakeReviewDry",
+  exportSnippetDry: "frontendExportSnippetDry",
+  exportSongTakeDry: "frontendExportSongTakeDry",
   saveLoop: "frontendSaveLoop",
   // { id } — load a library snippet into the looper as the current loop
   // (resampled to the session rate). Non-destructive; saving the overdubbed
@@ -243,6 +251,23 @@ export const FRONTEND_EVENTS = {
   // top-level window to the largest aspect-correct size that fits the
   // display work area (the OS title bar stays). Hidden in DAW hosts.
   setMaximised: "frontendSetMaximised",
+  // Stage Mode & Live Rigs (0071).
+  getLiveState: "frontendGetLiveState",
+  liveSelectScene: "frontendLiveSelectScene",
+  liveCaptureScene: "frontendLiveCaptureScene",
+  liveUpdateScene: "frontendLiveUpdateScene",
+  liveDeleteScene: "frontendLiveDeleteScene",
+  liveToggleStompbox: "frontendLiveToggleStompbox",
+  liveSetStompbox: "frontendLiveSetStompbox",
+  liveClearStompbox: "frontendLiveClearStompbox",
+  liveSaveRig: "frontendLiveSaveRig",
+  liveLoadRig: "frontendLiveLoadRig",
+  liveDeleteRig: "frontendLiveDeleteRig",
+  liveMidiLearnStart: "frontendLiveMidiLearnStart",
+  liveMidiLearnCancel: "frontendLiveMidiLearnCancel",
+  liveMidiClearBinding: "frontendLiveMidiClearBinding",
+  liveNavigate: "frontendLiveNavigate",
+  liveSelectSong: "frontendLiveSelectSong",
 };
 
 export const BACKEND_EVENTS = {
@@ -253,6 +278,7 @@ export const BACKEND_EVENTS = {
   vst3Chain: "backendVst3Chain",
   vst3ScanProgress: "backendVst3ScanProgress",
   vst3LoadFailed: "backendVst3LoadFailed",
+  liveState: "backendLiveState",
 };
 
 export function getBackend() {

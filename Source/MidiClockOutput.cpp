@@ -49,9 +49,18 @@ bool MidiClockOutput::drainOnce()
     const juce::ScopedLock sl (lock);
     bool didWork = false;
 
-    // Transport first: a Start must reach the gear before the pulses that
-    // follow it in the same block.
+    // Program Change first (0070): switching a drum machine's pattern before
+    // Start ensures the hardware launches the new pattern on beat 1.
     MidiSendQueue::Event event;
+    if (queue.popProgramChange (event))
+    {
+        didWork = true;
+        if (output != nullptr)
+            output->sendMessageNow (juce::MidiMessage (event.data, event.size));
+    }
+
+    // Transport next: a Start must reach the gear before the pulses that
+    // follow it in the same block.
     if (queue.popTransport (event))
     {
         didWork = true;
@@ -212,4 +221,9 @@ void MidiClockOutput::sendClock()
 {
     // A full queue drops the pulse rather than blocking the audio thread.
     queue.push (toEvent (juce::MidiMessage::midiClock()));
+}
+
+void MidiClockOutput::sendProgramChange (int channel, int program)
+{
+    queue.pushProgramChange (channel, program);
 }

@@ -253,6 +253,7 @@ juce::var snippetToVar (const Snippet& s, bool melodyAnalysing)
     obj->setProperty ("color", s.color);
     obj->setProperty ("gainDb", s.gainDb);
     obj->setProperty ("favourite", s.favourite);
+    obj->setProperty ("hasDry", s.hasDry());
     // Extracted melody (0054): the card shows the count and draws the notes.
     obj->setProperty ("melodyCount", static_cast<int> (s.melody.size()));
     obj->setProperty ("melodyAnalysing", melodyAnalysing);
@@ -606,7 +607,8 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                 const auto from = obj->getProperty ("startSample");
                 if (! from.isVoid())
                     startSample = static_cast<int> (static_cast<double> (from));
-                processor.startPlayback (static_cast<int> (obj->getProperty("id")), startSample);
+                const bool dry = static_cast<bool> (obj->getProperty ("dry"));
+                processor.startPlayback (static_cast<int> (obj->getProperty("id")), startSample, dry);
             }
         })
         .withEventListener(BluePrinterWebViewEditor::frontendStopPlaybackEvent, [&processor](juce::var)
@@ -736,6 +738,154 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
         {
             if (owner != nullptr)
                 owner->handleExportStems (data);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendSetSaveDryEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.setSaveDryEnabled (static_cast<bool> (obj->getProperty ("enabled")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendSetTakeReviewDryEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.setTakeReviewDry (static_cast<bool> (obj->getProperty ("enabled")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendExportSnippetDryEvent, [owner](juce::var data)
+        {
+            if (owner != nullptr)
+                owner->handleExportSnippetDry (data);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendExportSongTakeDryEvent, [owner](juce::var data)
+        {
+            if (owner != nullptr)
+                owner->handleExportSongTakeDry (data);
+        })
+        // Stage Mode & Live Rigs (0071).
+        .withEventListener(BluePrinterWebViewEditor::frontendGetLiveStateEvent, [owner](juce::var)
+        {
+            if (owner != nullptr)
+                owner->emitLiveStateToFrontend();
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveSelectSceneEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.selectLiveScene (static_cast<int> (obj->getProperty ("index")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveCaptureSceneEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                const int index = static_cast<int> (obj->getProperty ("index"));
+                const auto name = obj->getProperty ("name").toString();
+                const float bpm = obj->getProperty ("bpm").isVoid() ? 0.0f : static_cast<float> (static_cast<double> (obj->getProperty ("bpm")));
+                const auto clockAction = obj->getProperty ("clockAction").isString() ? obj->getProperty ("clockAction").toString() : juce::String ("keep");
+                const int pcCh = obj->getProperty ("drumPcChannel").isVoid() ? 1 : static_cast<int> (obj->getProperty ("drumPcChannel"));
+                const int pcProg = obj->getProperty ("drumPcProgram").isVoid() ? -1 : static_cast<int> (obj->getProperty ("drumPcProgram"));
+                if (processor.captureLiveScene (index, name, bpm, clockAction, pcCh, pcProg) && owner != nullptr)
+                    owner->sendNotification ("Captured Scene " + juce::String (index + 1), "ok");
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveUpdateSceneEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                const int index = static_cast<int> (obj->getProperty ("index"));
+                const auto name = obj->getProperty ("name").toString();
+                const float bpm = obj->getProperty ("bpm").isVoid() ? 0.0f : static_cast<float> (static_cast<double> (obj->getProperty ("bpm")));
+                const auto clockAction = obj->getProperty ("clockAction").isString() ? obj->getProperty ("clockAction").toString() : juce::String ("keep");
+                const int pcCh = obj->getProperty ("drumPcChannel").isVoid() ? 1 : static_cast<int> (obj->getProperty ("drumPcChannel"));
+                const int pcProg = obj->getProperty ("drumPcProgram").isVoid() ? -1 : static_cast<int> (obj->getProperty ("drumPcProgram"));
+                processor.updateLiveSceneMeta (index, name, bpm, clockAction, pcCh, pcProg);
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveDeleteSceneEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.deleteLiveScene (static_cast<int> (obj->getProperty ("index")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveToggleStompboxEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.toggleLiveStompbox (static_cast<int> (obj->getProperty ("index")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveSetStompboxEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                processor.setLiveStompbox (
+                    static_cast<int> (obj->getProperty ("index")),
+                    obj->getProperty ("label").toString(),
+                    obj->getProperty ("target").toString(),
+                    obj->getProperty ("chainId").toString(),
+                    static_cast<int> (obj->getProperty ("slotIndex")));
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveClearStompboxEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.clearLiveStompbox (static_cast<int> (obj->getProperty ("index")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveSaveRigEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                juce::String outId, outErr;
+                if (processor.saveLiveRig (obj->getProperty ("name").toString(),
+                                           obj->getProperty ("id").toString(), outId, outErr))
+                {
+                    if (owner != nullptr)
+                        owner->sendNotification ("Saved Live Rig \"" + obj->getProperty ("name").toString() + "\"", "ok");
+                }
+                else if (owner != nullptr)
+                {
+                    owner->sendNotification ("Could not save Live Rig: " + outErr, "error");
+                }
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveLoadRigEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                juce::String outErr;
+                if (processor.loadLiveRig (obj->getProperty ("id").toString(), outErr))
+                {
+                    if (owner != nullptr)
+                        owner->sendNotification ("Loaded Live Rig", "ok");
+                }
+                else if (owner != nullptr)
+                {
+                    owner->sendNotification ("Could not load Live Rig: " + outErr, "error");
+                }
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveDeleteRigEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.deleteLiveRig (obj->getProperty ("id").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveMidiLearnStartEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.startMidiLearn (obj->getProperty ("action").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveMidiLearnCancelEvent, [&processor](juce::var)
+        {
+            processor.cancelMidiLearn();
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveMidiClearBindingEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.clearMidiBinding (obj->getProperty ("action").toString());
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveNavigateEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.navigateLive (obj->getProperty ("target").toString(),
+                                        static_cast<int> (obj->getProperty ("delta")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveSelectSongEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.setActiveLiveSongIndex (static_cast<int> (obj->getProperty ("index")));
         })
         .withEventListener(BluePrinterWebViewEditor::frontendImportAudioEvent, [owner](juce::var)
         {
@@ -1764,7 +1914,7 @@ void BluePrinterWebViewEditor::exitSplashWindowMode()
             if (safe != nullptr)
                 safe->setWindowMaximised (! safe->maximised);
         };
-        window->addAndMakeVisible (titleBarMaximiseButton.get());
+        static_cast<juce::Component*> (window)->addAndMakeVisible (titleBarMaximiseButton.get());
     }
     relaxEditorSizeLimits();
     if (auto* wc = window->getConstrainer())
@@ -1889,6 +2039,8 @@ void BluePrinterWebViewEditor::handleAsyncUpdate()
         emitLibraryToFrontend();
     if (transportUpdatePending.exchange(false, std::memory_order_acq_rel))
         emitTransportToFrontend();
+    if (liveStateUpdatePending.exchange(false, std::memory_order_acq_rel))
+        emitLiveStateToFrontend();
     // The chain snapshot flag is flushed from timerCallback instead so
     // rapid chain mutations coalesce into one snapshot per timer tick.
 }
@@ -1984,6 +2136,18 @@ void BluePrinterWebViewEditor::pluginChainChanged()
     // No triggerAsyncUpdate: the 30 Hz timerCallback flushes this flag
     // so bursts of chain mutations coalesce into one snapshot.
     chainUpdatePending.store(true, std::memory_order_release);
+}
+
+void BluePrinterWebViewEditor::liveStateChanged()
+{
+    liveStateUpdatePending.store (true, std::memory_order_release);
+    triggerAsyncUpdate();
+}
+
+void BluePrinterWebViewEditor::emitLiveStateToFrontend()
+{
+    webView.emitEventIfBrowserIsVisible (juce::Identifier (backendLiveStateEvent),
+                                         audioProcessor.getLiveStateSnapshot());
 }
 
 void BluePrinterWebViewEditor::emitParameterSnapshotToFrontend()
@@ -2220,6 +2384,11 @@ juce::var BluePrinterWebViewEditor::makeTransportSnapshot() const
     obj->setProperty ("captureStemsEnabled", audioProcessor.isCaptureStemsEnabled());
     obj->setProperty ("stemsAvailable", audioProcessor.hasCaptureStems());
     obj->setProperty ("stemSource", audioProcessor.getStemSource());
+    obj->setProperty ("saveDryEnabled", audioProcessor.isSaveDryEnabled());
+    obj->setProperty ("takeHasDry", audioProcessor.isTakeHasDry());
+    obj->setProperty ("takeReviewDry", audioProcessor.isTakeReviewDry());
+    obj->setProperty ("loopHasDry", audioProcessor.isLoopHasDry());
+    obj->setProperty ("playingSnippetDry", audioProcessor.isPlayingSnippetDry());
     obj->setProperty ("tunerOpen", audioProcessor.isTunerOpen());
     obj->setProperty ("tunerMonitorMute", audioProcessor.isTunerMonitorMuted());
     obj->setProperty ("tunerFrequency", audioProcessor.getTunerFrequency());
@@ -2358,6 +2527,106 @@ void BluePrinterWebViewEditor::handleExportSnippet(const juce::var& data)
             start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
         exportSnippetWithDialog (id, start);
     }
+}
+
+void BluePrinterWebViewEditor::handleExportSnippetDry(const juce::var& data)
+{
+    auto* obj = data.getDynamicObject();
+    if (obj == nullptr)
+        return;
+
+    const int id = static_cast<int> (obj->getProperty ("id"));
+    auto snippet = audioProcessor.getLibrary().findById (id);
+    if (snippet == nullptr || ! snippet->hasDry())
+    {
+        sendNotification ("No dry (DI) file is available for this snippet.", "info");
+        return;
+    }
+
+    juce::File start (audioProcessor.getLibraryFolder());
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+
+    auto baseName = snippet->name.replaceCharacters ("<>:\"/\\|?*", "_").trim();
+    if (baseName.isEmpty())
+        baseName = "Snippet-" + juce::String (id);
+    auto initialFile = start.getChildFile (baseName + "-DI.wav");
+
+    const auto exts = audioProcessor.getSupportedExportExtensions();
+    juce::StringArray patterns;
+    for (const auto& ext : exts)
+        patterns.add ("*" + ext);
+
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Export dry (DI) audio", initialFile, patterns.joinIntoString (";"), true);
+    const auto flags = juce::FileBrowserComponent::saveMode
+                     | juce::FileBrowserComponent::canSelectFiles
+                     | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, id](const juce::FileChooser& chooser)
+    {
+        if (safeThis == nullptr)
+            return;
+        auto target = chooser.getResult();
+        safeThis->activeFileChooser.reset();
+        if (target == juce::File())
+            return;
+        if (target.getFileExtension().isEmpty())
+            target = target.withFileExtension (".wav");
+
+        juce::String error;
+        if (safeThis->audioProcessor.exportSnippetDryToFile (id, target, error))
+            safeThis->sendNotification ("Exported DI to " + target.getFileName(), "ok");
+        else
+            safeThis->sendNotification ("DI export failed: " + error, "error");
+    });
+}
+
+void BluePrinterWebViewEditor::handleExportSongTakeDry(const juce::var& data)
+{
+    auto* obj = data.getDynamicObject();
+    if (obj == nullptr)
+        return;
+
+    const auto songId = obj->getProperty ("songId").toString();
+    const auto sectionId = obj->getProperty ("sectionId").toString();
+    const auto takeId = obj->getProperty ("takeId").toString();
+
+    juce::File start (audioProcessor.getLibraryFolder());
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory);
+    auto initialFile = start.getChildFile (sectionId + "-" + takeId + "-DI.wav");
+
+    const auto exts = audioProcessor.getSupportedExportExtensions();
+    juce::StringArray patterns;
+    for (const auto& ext : exts)
+        patterns.add ("*" + ext);
+
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Export song take dry (DI)", initialFile, patterns.joinIntoString (";"), true);
+    const auto flags = juce::FileBrowserComponent::saveMode
+                     | juce::FileBrowserComponent::canSelectFiles
+                     | juce::FileBrowserComponent::warnAboutOverwriting;
+
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis, songId, sectionId, takeId](const juce::FileChooser& chooser)
+    {
+        if (safeThis == nullptr)
+            return;
+        auto target = chooser.getResult();
+        safeThis->activeFileChooser.reset();
+        if (target == juce::File())
+            return;
+        if (target.getFileExtension().isEmpty())
+            target = target.withFileExtension (".wav");
+
+        juce::String error;
+        if (safeThis->audioProcessor.exportSongTakeDryToFile (songId, sectionId, takeId, target, error))
+            safeThis->sendNotification ("Exported DI to " + target.getFileName(), "ok");
+        else
+            safeThis->sendNotification ("DI export failed: " + error, "error");
+    });
 }
 
 void BluePrinterWebViewEditor::handleImportAudio()

@@ -44,6 +44,16 @@ public:
                     juce::String& outRelativeFile,
                     juce::String& outError) const;
 
+    // Writes the companion 24-bit dry (DI) WAV for a take
+    // ("takes/<sectionId>-<takeId>-dry.wav") using the same atomic rename.
+    bool writeDryTake (const juce::String& songId,
+                       const juce::String& sectionId,
+                       const juce::String& takeId,
+                       const juce::AudioBuffer<float>& audio,
+                       double sampleRate,
+                       juce::String& outRelativeFile,
+                       juce::String& outError) const;
+
     // Reads and (when needed) resamples a take to `targetSampleRate`.
     bool loadTake (const juce::String& songId,
                    const SongTake& take,

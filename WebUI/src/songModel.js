@@ -151,6 +151,15 @@ function sectionIdFallback(sections, index) {
 
 export const MAX_TAKES = 8;
 
+function isSafeTakeFile(file) {
+  return typeof file === "string"
+    && file.startsWith("takes/")
+    && !file.includes("..")
+    && !file.includes("\\")
+    && !file.includes(":")
+    && file.toLowerCase().endsWith(".wav");
+}
+
 function normaliseTakes(rawTakes, bars) {
   const out = [];
   const ids = new Set();
@@ -158,8 +167,7 @@ function normaliseTakes(rawTakes, bars) {
     if (out.length >= MAX_TAKES) break;
     if (!raw || typeof raw !== "object") continue;
     const file = String(raw.file ?? "");
-    if (!file.startsWith("takes/") || file.includes("..") || file.includes("\\")
-      || file.includes(":") || !file.toLowerCase().endsWith(".wav")) continue;
+    if (!isSafeTakeFile(file)) continue;
     const lengthSamples = Math.trunc(Number(raw.lengthSamples));
     const sampleRate = Number(raw.sampleRate);
     if (!Number.isFinite(lengthSamples) || lengthSamples <= 0) continue;
@@ -175,6 +183,7 @@ function normaliseTakes(rawTakes, bars) {
     out.push({
       id,
       file,
+      dryFile: typeof raw.dryFile === "string" && isSafeTakeFile(raw.dryFile) ? raw.dryFile : "",
       lengthSamples,
       sampleRate,
       durationSeconds: lengthSamples / sampleRate,
@@ -201,6 +210,8 @@ export function normaliseSong(raw) {
     bpm: clampNumber(raw.bpm, 20, 300, 120),
     numerator: clampInt(raw.numerator, 1, 16, 4),
     denominator: DENOMINATORS.includes(Number(raw.denominator)) ? Number(raw.denominator) : 4,
+    liveRigId: typeof raw.liveRigId === "string" ? raw.liveRigId.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 48) : "",
+    defaultSceneIndex: clampInt(raw.defaultSceneIndex, 0, 7, 0),
     sections: [],
   };
 

@@ -98,6 +98,13 @@ public:
     // ("take" | "loop") exports the latest capture's stems.
     static constexpr const char* frontendSetCaptureStemsEvent  = "frontendSetCaptureStems";
     static constexpr const char* frontendExportStemsEvent      = "frontendExportStems";
+    // Companion dry / DI capture (0069): { enabled } toggles persisted DI capture,
+    // { enabled } toggles Wet/Dry take-review audition, and export actions write
+    // the companion 24-bit DI file for a library snippet or song take.
+    static constexpr const char* frontendSetSaveDryEvent       = "frontendSetSaveDry";
+    static constexpr const char* frontendSetTakeReviewDryEvent = "frontendSetTakeReviewDry";
+    static constexpr const char* frontendExportSnippetDryEvent = "frontendExportSnippetDry";
+    static constexpr const char* frontendExportSongTakeDryEvent = "frontendExportSongTakeDry";
     // Import external audio (FileChooser) or dropped bytes (base64).
     static constexpr const char* frontendImportAudioEvent      = "frontendImportAudio";
     static constexpr const char* frontendImportAudioDataEvent  = "frontendImportAudioData";
@@ -252,10 +259,28 @@ public:
     // grows the top-level window to the largest aspect-correct size that
     // fits the display work area, keeping the OS title bar.
     static constexpr const char* frontendSetMaximisedEvent     = "frontendSetMaximised";
+    // Stage Mode & Live Rigs (0071).
+    static constexpr const char* frontendGetLiveStateEvent         = "frontendGetLiveState";
+    static constexpr const char* frontendLiveSelectSceneEvent      = "frontendLiveSelectScene";
+    static constexpr const char* frontendLiveCaptureSceneEvent     = "frontendLiveCaptureScene";
+    static constexpr const char* frontendLiveUpdateSceneEvent      = "frontendLiveUpdateScene";
+    static constexpr const char* frontendLiveDeleteSceneEvent      = "frontendLiveDeleteScene";
+    static constexpr const char* frontendLiveToggleStompboxEvent   = "frontendLiveToggleStompbox";
+    static constexpr const char* frontendLiveSetStompboxEvent      = "frontendLiveSetStompbox";
+    static constexpr const char* frontendLiveClearStompboxEvent    = "frontendLiveClearStompbox";
+    static constexpr const char* frontendLiveSaveRigEvent          = "frontendLiveSaveRig";
+    static constexpr const char* frontendLiveLoadRigEvent          = "frontendLiveLoadRig";
+    static constexpr const char* frontendLiveDeleteRigEvent        = "frontendLiveDeleteRig";
+    static constexpr const char* frontendLiveMidiLearnStartEvent   = "frontendLiveMidiLearnStart";
+    static constexpr const char* frontendLiveMidiLearnCancelEvent  = "frontendLiveMidiLearnCancel";
+    static constexpr const char* frontendLiveMidiClearBindingEvent = "frontendLiveMidiClearBinding";
+    static constexpr const char* frontendLiveNavigateEvent         = "frontendLiveNavigate";
+    static constexpr const char* frontendLiveSelectSongEvent       = "frontendLiveSelectSong";
 
     static constexpr const char* backendVst3ChainEvent        = "backendVst3Chain";
     static constexpr const char* backendVst3ScanProgressEvent = "backendVst3ScanProgress";
     static constexpr const char* backendVst3LoadFailedEvent   = "backendVst3LoadFailed";
+    static constexpr const char* backendLiveStateEvent        = "backendLiveState";
 
     static constexpr const char* backendParametersEvent = "backendParameters";
     static constexpr const char* backendSnippetsEvent   = "backendSnippets";
@@ -266,6 +291,8 @@ public:
     // registered inside makeWebViewOptions can call them.
     void handleSaveSnippet(const juce::var& data);
     void handleExportSnippet(const juce::var& data);
+    void handleExportSnippetDry(const juce::var& data);
+    void handleExportSongTakeDry(const juce::var& data);
     void handleExportStems(const juce::var& data);
     void handleImportAudio();
     void handleImportAudioData(const juce::var& data);
@@ -321,6 +348,7 @@ public:
     // copy on mount, so it has to be public like the other
     // emit*Snapshot methods.
     void emitLibraryToFrontend();
+    void emitLiveStateToFrontend();
     // Rebuild the vst3EditorWindows maps so the windows are keyed by
     // their plugin's current slot index. Called after a reorder so
     // windows that survived the move stay attached to the right slot
@@ -354,6 +382,7 @@ private:
     void libraryChanged() override;
     void transportChanged() override;
     void pluginChainChanged() override;
+    void liveStateChanged() override;
 
     juce::String resolveWebUiUrl() const;
     juce::File getWebUiDistRoot() const;
@@ -432,6 +461,7 @@ private:
     std::atomic<bool> libraryUpdatePending   { false };
     std::atomic<bool> transportUpdatePending { false };
     std::atomic<bool> chainUpdatePending     { false };
+    std::atomic<bool> liveStateUpdatePending { false };
 
     // Debounced editor-size persist. Dragging the window corner fires
     // many resized() calls; the properties-file write runs from

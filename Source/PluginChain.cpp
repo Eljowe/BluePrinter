@@ -171,17 +171,62 @@ void PluginChain::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuff
         activeLatencySamples.store (total, std::memory_order_release);
     }
 
+    const int numSamples = buffer.getNumSamples();
+    const int numChannels = buffer.getNumChannels();
+
+    // Smooth input-mute ("Trails / Spillover", 0070): ramp chain input to 0 or 1
+    // over ~6 ms before running slots so reverb/delay tails ring out cleanly.
+    const float targetInputGain = inputMuted.load (std::memory_order_acquire) ? 0.0f : 1.0f;
+    if (currentInputGain != targetInputGain)
+    {
+        const double sr = currentSampleRate.load (std::memory_order_acquire);
+        const int rampLen = juce::jmax (1, static_cast<int> (sr * 0.006));
+        const int steps = juce::jmin (numSamples, rampLen);
+        const float endGain = (steps >= rampLen)
+            ? targetInputGain
+            : currentInputGain + (targetInputGain - currentInputGain) * (static_cast<float> (steps) / static_cast<float> (rampLen));
+        for (int ch = 0; ch < numChannels; ++ch)
+        {
+            buffer.applyGainRamp (ch, 0, steps, currentInputGain, endGain);
+            if (steps < numSamples && targetInputGain == 0.0f)
+                buffer.clear (ch, steps, numSamples - steps);
+        }
+        currentInputGain = endGain;
+    }
+    else if (currentInputGain == 0.0f)
+    {
+        buffer.clear();
+    }
+
+    const bool flushNotesOff = pendingAllNotesOff.exchange (false, std::memory_order_acq_rel);
+
     if (! wantsMidi.load (std::memory_order_acquire))
     {
-        // MIDI pass-through switched off for this chain: hand the
-        // plugins an empty buffer so note-aware FX can't see the
-        // keyboard input.
-        juce::MidiBuffer emptyMidi;
+        // MIDI pass-through switched off for this chain: hand the plugins an
+        // empty buffer (or All-Notes-Off + Sustain-Off on disarm so held synth
+        // notes never stick).
+        juce::MidiBuffer controlMidi;
+        if (flushNotesOff)
+        {
+            for (int ch = 1; ch <= 16; ++ch)
+            {
+                controlMidi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+                controlMidi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+            }
+        }
         for (auto& slot : blockSlots)
-            slot->plugin->processBlock (buffer, emptyMidi);
+            slot->plugin->processBlock (buffer, controlMidi);
     }
     else
     {
+        if (flushNotesOff)
+        {
+            for (int ch = 1; ch <= 16; ++ch)
+            {
+                midi.addEvent (juce::MidiMessage::controllerEvent (ch, 64, 0), 0);
+                midi.addEvent (juce::MidiMessage::allNotesOff (ch), 0);
+            }
+        }
         for (auto& slot : blockSlots)
             slot->plugin->processBlock (buffer, midi);
     }
