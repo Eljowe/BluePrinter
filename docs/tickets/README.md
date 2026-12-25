@@ -196,6 +196,7 @@ still start `needs-triage`.
 | [0074](0074-jam-mode-processor-and-bridge.md) | Jam Mode Phase 2: Processor Integration, Outbound MIDI Notes, MIDI Learn & Jam Set Store | done | 0073 |
 | [0075](0075-jam-mode-ui.md) | Jam Mode Phase 3: Studio \| Jam \| Stage Workspace UI | done | 0074 |
 | [0076](0076-jam-mode-verification-and-docs.md) | Jam Mode Phase 4: Hardware Smoke Test, Bounce Stems & Documentation | in-progress | 0075 |
+| [0077](0077-jam-piano-roll-and-midi-record.md) | Jam Mode: Polyphonic Inline Piano Roll and Live MIDI Keyboard Overdub Recording | done | 0075 |
 
 0065 is the **plan + record** scope agreed on 2026-11-21: a third Song tab with
 sections, chords, melody notes, per-section loop/take capture and attach, a

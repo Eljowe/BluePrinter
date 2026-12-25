@@ -8,6 +8,47 @@ const PATTERN_LABELS = ["A", "B", "C", "D"];
 const LOOP_STATE_LABELS = ["EMPTY", "ARMED", "REC", "PLAY", "DUB", "STOP"];
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
+// Standard General MIDI drum note hints (many drum VSTs like PLAY / Kontakt /
+// Battery follow or cluster around these octaves).
+const GM_DRUM_HINTS = {
+  35: "Kick 2",
+  36: "Kick",
+  37: "Rim",
+  38: "Snare",
+  39: "Clap",
+  40: "E-Snare",
+  41: "Lo Tom",
+  42: "Cl Hat",
+  43: "Fl Tom",
+  44: "Pd Hat",
+  45: "Mid Tom",
+  46: "Op Hat",
+  47: "Hi-Mid",
+  48: "Hi Tom",
+  49: "Crash",
+  50: "Hi Tom",
+  51: "Ride",
+  52: "China",
+  53: "Bell",
+  54: "Tamb",
+  55: "Splash",
+  56: "Cowbell",
+  57: "Crash 2",
+  60: "Hi Bongo",
+  61: "Lo Bongo",
+  62: "Conga",
+  64: "Lo Conga",
+};
+
+const SOUND_FINDER_BANKS = [
+  { label: "C0–B1", start: 12 },
+  { label: "C1–B2 (Drums)", start: 24 },
+  { label: "C2–B3", start: 36 },
+  { label: "C3–B4", start: 48 },
+  { label: "C4–B5", start: 60 },
+  { label: "C5–B6", start: 72 },
+];
+
 function formatMidiNote(n) {
   const clamped = Math.max(0, Math.min(127, Number(n) || 36));
   const octave = Math.floor(clamped / 12) - 1;
@@ -55,6 +96,39 @@ function JamMidiPill({ action, bindings, learnAction, showLearn }) {
   );
 }
 
+function LaneNameInput({ value, onCommit }) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => {
+    setDraft(value);
+  }, [value]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed && trimmed !== value) onCommit(trimmed);
+    else setDraft(value);
+  };
+
+  return (
+    <input
+      type="text"
+      className="jam-lane-name-input"
+      value={draft}
+      maxLength={24}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={commit}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") e.currentTarget.blur();
+        if (e.key === "Escape") {
+          setDraft(value);
+          e.currentTarget.blur();
+        }
+      }}
+      title="Click to rename this row"
+      aria-label="Sequencer lane name"
+    />
+  );
+}
+
 export function JamMode({
   iconUrl,
   jamState,
@@ -76,11 +150,17 @@ export function JamMode({
   const [showSets, setShowSets] = useState(false);
   const [setNameDraft, setSetNameDraft] = useState("");
   const [confirmDeleteSetId, setConfirmDeleteSetId] = useState("");
+  const [soundFinderLane, setSoundFinderLane] = useState(null);
+  const [soundFinderBank, setSoundFinderBank] = useState(2); // C2–B3 (starts at 36)
+  const [pianoRollLane, setPianoRollLane] = useState(null);
+  const [pianoRollBaseNote, setPianoRollBaseNote] = useState(48); // C3..B4 (2 octaves)
+  const [pianoRollBrushLen, setPianoRollBrushLen] = useState(2);  // default 2 steps (8th note)
 
   const running = Boolean(jamState?.running);
   const activePattern = Number(jamState?.activePattern ?? 0);
   const queuedPattern = Number(jamState?.queuedPattern ?? -1);
   const currentStep = Number(jamState?.currentStep ?? 0);
+  const recordArmedLane = Number(jamState?.recordArmedLane ?? -1);
   const activeSetId = String(jamState?.activeSetId ?? "");
   const activeSetName = String(jamState?.activeSetName ?? "");
   const learnAction = String(jamState?.midiLearnAction ?? "");
@@ -109,6 +189,8 @@ export function JamMode({
       if (e.key === "Escape") {
         if (learnAction) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
         else if (tunerOpen) onCloseTuner?.();
+        else if (pianoRollLane !== null) setPianoRollLane(null);
+        else if (soundFinderLane !== null) setSoundFinderLane(null);
         else if (showSets) setShowSets(false);
         return;
       }
@@ -128,7 +210,25 @@ export function JamMode({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running, learnAction, tunerOpen, showSets, onToggleTuner, onCloseTuner]);
+  }, [running, learnAction, tunerOpen, pianoRollLane, soundFinderLane, showSets, onToggleTuner, onCloseTuner]);
+
+  const updateLane = (laneIdx, lane, patch) => {
+    emit(FRONTEND_EVENTS.jamSetLaneConfig, {
+      lane: laneIdx,
+      name: patch.name ?? lane.name,
+      mode: patch.mode ?? lane.mode,
+      targetKind: patch.targetKind ?? lane.targetKind,
+      targetChainId: patch.targetChainId ?? lane.targetChainId,
+      midiChannel: patch.midiChannel ?? lane.midiChannel,
+      defaultNote: patch.defaultNote ?? lane.defaultNote,
+    });
+  };
+
+  const selectAndPreviewNote = (laneIdx, lane, note) => {
+    const clamped = Math.max(0, Math.min(127, Number(note) || 36));
+    updateLane(laneIdx, lane, { defaultNote: clamped });
+    emit(FRONTEND_EVENTS.jamPreviewNote, { lane: laneIdx, note: clamped, velocity: 112 });
+  };
 
   const bpmDisplay = Math.round(Number(transport?.bpm ?? 124));
   const pageStart = stepPage * 16;
@@ -433,7 +533,7 @@ export function JamMode({
           )}
         </section>
 
-        {/* 02 · 4-Lane 16-Step Sequencer */}
+        {/* 02 · Step Sequencer (up to 8 dynamic lanes + Sound Finder) */}
         <section className="stage-band" aria-label="Step Sequencer">
           <div className="bp-section-head stage-band-head">
             <span className="section-index" aria-hidden="true">02</span>
@@ -473,6 +573,17 @@ export function JamMode({
                   </button>
                 ))}
               </div>
+
+              {seqLanes.length < 8 ? (
+                <button
+                  type="button"
+                  className="stage-mini-btn"
+                  onClick={() => emit(FRONTEND_EVENTS.jamAddLane, { cloneFrom: -1 })}
+                  title="Add a new sequencer row (up to 8)"
+                >
+                  + Row
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -483,169 +594,436 @@ export function JamMode({
               const targetVal = lane.targetKind === "midiOut"
                 ? `midi:${lane.midiChannel}`
                 : `chain:${lane.targetChainId}`;
+              const finderOpen = soundFinderLane === laneIdx;
+              const rollOpen = pianoRollLane === laneIdx;
+              const isRecArmed = recordArmedLane === laneIdx;
+              const polyNotes = Array.isArray(pat.polyNotes) ? pat.polyNotes : [];
+              const bankStart = SOUND_FINDER_BANKS[soundFinderBank]?.start ?? 36;
 
               return (
-                <div key={laneIdx} className={`jam-seq-lane ${lane.muted ? "is-muted" : ""}`}>
-                  <div className="jam-seq-lane-meta">
-                    <button
-                      type="button"
-                      className={`stage-mini-btn ${lane.muted ? "is-danger is-confirm" : ""}`}
-                      onClick={() => emit(FRONTEND_EVENTS.jamSetLaneMuted, {
-                        lane: laneIdx,
-                        muted: !lane.muted,
+                <div key={laneIdx} className={`jam-seq-lane-wrap ${lane.muted ? "is-muted" : ""}`}>
+                  <div className="jam-seq-lane">
+                    <div className="jam-seq-lane-meta">
+                      <button
+                        type="button"
+                        className={`stage-mini-btn ${lane.muted ? "is-danger is-confirm" : ""}`}
+                        onClick={() => emit(FRONTEND_EVENTS.jamSetLaneMuted, {
+                          lane: laneIdx,
+                          muted: !lane.muted,
+                        })}
+                        title="Mute/unmute row"
+                      >
+                        {lane.muted ? "M" : "ON"}
+                      </button>
+
+                      <LaneNameInput
+                        value={lane.name}
+                        onCommit={(newName) => updateLane(laneIdx, lane, { name: newName })}
+                      />
+
+                      <select
+                        className="jam-lane-select"
+                        value={targetVal}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val.startsWith("midi:")) {
+                            updateLane(laneIdx, lane, {
+                              targetKind: "midiOut",
+                              midiChannel: Number(val.slice(5)) || 1,
+                            });
+                          } else {
+                            updateLane(laneIdx, lane, {
+                              targetKind: "chain",
+                              targetChainId: val.slice(6),
+                            });
+                          }
+                        }}
+                        aria-label={`${lane.name} target`}
+                      >
+                        {chains.map((c) => (
+                          <option key={c.id} value={`chain:${c.id}`}>VST: {c.name}</option>
+                        ))}
+                        {Array.from({ length: 16 }, (_, ch) => ch + 1).map((ch) => (
+                          <option key={ch} value={`midi:${ch}`}>MIDI Ch {ch}</option>
+                        ))}
+                      </select>
+
+                      {/* Live Note Audition + Semitone Stepper + Sound Finder trigger */}
+                      <div className="jam-note-stepper" title="Audition & pick sound note (click note to open Sound Finder)">
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => emit(FRONTEND_EVENTS.jamPreviewNote, {
+                            lane: laneIdx, note: lane.defaultNote, velocity: 112,
+                          })}
+                          title={`Trigger ${formatMidiNote(lane.defaultNote)} now`}
+                        >
+                          ▶
+                        </button>
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => selectAndPreviewNote(laneIdx, lane, Number(lane.defaultNote) - 1)}
+                          title="Previous note (auditions immediately)"
+                        >
+                          −
+                        </button>
+                        <button
+                          type="button"
+                          className={`stage-mini-btn jam-note-btn ${finderOpen ? "is-learning" : ""}`}
+                          onClick={() => setSoundFinderLane(finderOpen ? null : laneIdx)}
+                          title="Open Sound Finder pad grid to audition all notes on this instrument"
+                        >
+                          {formatMidiNote(lane.defaultNote)}
+                        </button>
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => selectAndPreviewNote(laneIdx, lane, Number(lane.defaultNote) + 1)}
+                          title="Next note (auditions immediately)"
+                        >
+                          +
+                        </button>
+                      </div>
+
+                      <button
+                        type="button"
+                        className={`stage-mini-btn ${isRecArmed ? "is-danger is-confirm" : ""}`}
+                        onClick={() => emit(FRONTEND_EVENTS.jamSetRecordLane, {
+                          lane: isRecArmed ? -1 : laneIdx,
+                        })}
+                        title={isRecArmed
+                          ? "Armed: MIDI keyboard notes record live into this row — click to disarm"
+                          : "Arm live MIDI keyboard overdub recording into this row"}
+                      >
+                        ● Rec
+                      </button>
+
+                      <button
+                        type="button"
+                        className={`stage-mini-btn ${rollOpen ? "is-learning" : ""}`}
+                        onClick={() => {
+                          if (!rollOpen) setSoundFinderLane(null);
+                          setPianoRollLane(rollOpen ? null : laneIdx);
+                        }}
+                        title="Toggle polyphonic 2-octave Piano Roll for chords and melodies"
+                      >
+                        Roll{polyNotes.length > 0 ? ` (${polyNotes.length})` : ""}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => updateLane(laneIdx, lane, {
+                          mode: lane.mode === "melodic" ? "drum" : "melodic",
+                        })}
+                        title="Drum = single note per row; Melodic = per-step pitch"
+                      >
+                        {lane.mode === "melodic" ? "Mel" : "Drm"}
+                      </button>
+
+                      <select
+                        className="jam-len-select"
+                        value={Number(pat.lengthSteps) || 16}
+                        onChange={(e) => emit(FRONTEND_EVENTS.jamSetPatternLength, {
+                          lane: laneIdx,
+                          pattern: activePattern,
+                          lengthSteps: Number(e.target.value),
+                        })}
+                        title="Subsequence length in bars for this row"
+                        aria-label={`${lane.name} length`}
+                      >
+                        <option value={16}>1b</option>
+                        <option value={32}>2b</option>
+                        <option value={48}>3b</option>
+                        <option value={64}>4b</option>
+                      </select>
+
+                      <div className="jam-gen-btns">
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                            lane: laneIdx, pattern: activePattern, kind: "fourOnFloor",
+                          })}
+                          title="Fill 4-on-the-floor kick"
+                        >
+                          4/4
+                        </button>
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                            lane: laneIdx, pattern: activePattern, kind: "offbeatHats",
+                          })}
+                          title="Fill offbeat techno hats"
+                        >
+                          Off
+                        </button>
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                            lane: laneIdx, pattern: activePattern, kind: "rollingBass", note: lane.defaultNote,
+                          })}
+                          title="Fill rolling 16th techno bass"
+                        >
+                          Bass
+                        </button>
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
+                            lane: laneIdx, pattern: activePattern, kind: "euclidean", pulses: 5,
+                          })}
+                          title="Fill 5/16 Euclidean rhythm"
+                        >
+                          Euc
+                        </button>
+                        {seqLanes.length < 8 ? (
+                          <button
+                            type="button"
+                            className="stage-mini-btn"
+                            onClick={() => emit(FRONTEND_EVENTS.jamAddLane, { cloneFrom: laneIdx })}
+                            title={`Add a sub-row targeting the same instrument (${targetVal})`}
+                          >
+                            +Sub
+                          </button>
+                        ) : null}
+                        <button
+                          type="button"
+                          className="stage-mini-btn"
+                          onClick={() => emit(FRONTEND_EVENTS.jamClearPattern, {
+                            lane: laneIdx, pattern: activePattern,
+                          })}
+                          title="Clear steps on this row"
+                        >
+                          Clr
+                        </button>
+                        {seqLanes.length > 1 ? (
+                          <button
+                            type="button"
+                            className="stage-mini-btn is-danger"
+                            onClick={() => {
+                              if (soundFinderLane === laneIdx) setSoundFinderLane(null);
+                              emit(FRONTEND_EVENTS.jamRemoveLane, { lane: laneIdx });
+                            }}
+                            title="Remove this row"
+                          >
+                            ×
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+
+                    <div className="jam-step-grid">
+                      {Array.from({ length: 16 }, (_, i) => {
+                        const stepIdx = pageStart + i;
+                        const st = steps[stepIdx] ?? { active: false, note: lane.defaultNote, accent: false };
+                        const inRange = stepIdx < (pat.lengthSteps || 16);
+                        const isPlayhead = running && (currentStep % (pat.lengthSteps || 16)) === stepIdx;
+                          const polyHere = polyNotes.filter((n) => n.step === stepIdx);
+                          const hasNote = st.active || polyHere.length > 0;
+                          return (
+                            <button
+                              key={i}
+                              type="button"
+                              disabled={!inRange}
+                              className={`jam-step-cell ${hasNote ? "is-on" : ""} ${st.accent ? "is-accent" : ""} ${isPlayhead ? "is-head" : ""} ${i % 4 === 0 ? "is-beat" : ""}`}
+                              onClick={() => emit(FRONTEND_EVENTS.jamToggleStep, {
+                                lane: laneIdx,
+                                pattern: activePattern,
+                                step: stepIdx,
+                              })}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                if (!inRange) return;
+                                const nextNote = ((Number(st.note ?? lane.defaultNote) + 2) % 24) + 36;
+                                emit(FRONTEND_EVENTS.jamSetStep, {
+                                  lane: laneIdx,
+                                  pattern: activePattern,
+                                  step: stepIdx,
+                                  active: true,
+                                  note: nextNote,
+                                  velocity: st.velocity ?? 100,
+                                  accent: !st.accent,
+                                  gate: st.gate ?? 0.5,
+                                });
+                              }}
+                              title={`Step ${stepIdx + 1}${polyHere.length > 0 ? ` · ${polyHere.map((n) => formatMidiNote(n.note)).join("+")}` : (st.active ? ` · ${formatMidiNote(st.note)}` : "")}`}
+                            >
+                              {polyHere.length > 1
+                                ? `${polyHere.length}♪`
+                                : (polyHere.length === 1
+                                    ? formatMidiNote(polyHere[0].note)
+                                    : (lane.mode === "melodic" && st.active ? formatMidiNote(st.note) : ""))}
+                            </button>
+                          );
                       })}
-                    >
-                      {lane.muted ? "M" : "ON"}
-                    </button>
-                    <span className="jam-lane-name">{lane.name}</span>
-
-                    <select
-                      className="jam-lane-select"
-                      value={targetVal}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val.startsWith("midi:")) {
-                          emit(FRONTEND_EVENTS.jamSetLaneConfig, {
-                            lane: laneIdx,
-                            name: lane.name,
-                            mode: lane.mode,
-                            targetKind: "midiOut",
-                            targetChainId: lane.targetChainId,
-                            midiChannel: Number(val.slice(5)) || 1,
-                            defaultNote: lane.defaultNote,
-                          });
-                        } else {
-                          emit(FRONTEND_EVENTS.jamSetLaneConfig, {
-                            lane: laneIdx,
-                            name: lane.name,
-                            mode: lane.mode,
-                            targetKind: "chain",
-                            targetChainId: val.slice(6),
-                            midiChannel: lane.midiChannel,
-                            defaultNote: lane.defaultNote,
-                          });
-                        }
-                      }}
-                      aria-label={`${lane.name} target`}
-                    >
-                      {chains.map((c) => (
-                        <option key={c.id} value={`chain:${c.id}`}>VST: {c.name}</option>
-                      ))}
-                      {Array.from({ length: 16 }, (_, ch) => ch + 1).map((ch) => (
-                        <option key={ch} value={`midi:${ch}`}>MIDI Out Ch {ch}</option>
-                      ))}
-                    </select>
-
-                    <button
-                      type="button"
-                      className="stage-mini-btn"
-                      onClick={() => emit(FRONTEND_EVENTS.jamSetLaneConfig, {
-                        lane: laneIdx,
-                        name: lane.name,
-                        mode: lane.mode === "melodic" ? "drum" : "melodic",
-                        targetKind: lane.targetKind,
-                        targetChainId: lane.targetChainId,
-                        midiChannel: lane.midiChannel,
-                        defaultNote: lane.defaultNote,
-                      })}
-                      title="Toggle Drum trigger vs Melodic note mode"
-                    >
-                      {lane.mode === "melodic" ? "Mel" : formatMidiNote(lane.defaultNote)}
-                    </button>
-
-                    <div className="jam-gen-btns">
-                      <button
-                        type="button"
-                        className="stage-mini-btn"
-                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
-                          lane: laneIdx, pattern: activePattern, kind: "fourOnFloor",
-                        })}
-                        title="Fill 4-on-the-floor kick"
-                      >
-                        4/4
-                      </button>
-                      <button
-                        type="button"
-                        className="stage-mini-btn"
-                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
-                          lane: laneIdx, pattern: activePattern, kind: "offbeatHats",
-                        })}
-                        title="Fill offbeat techno hats"
-                      >
-                        Off
-                      </button>
-                      <button
-                        type="button"
-                        className="stage-mini-btn"
-                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
-                          lane: laneIdx, pattern: activePattern, kind: "rollingBass", note: lane.defaultNote,
-                        })}
-                        title="Fill rolling 16th techno bass"
-                      >
-                        Bass
-                      </button>
-                      <button
-                        type="button"
-                        className="stage-mini-btn"
-                        onClick={() => emit(FRONTEND_EVENTS.jamGeneratePattern, {
-                          lane: laneIdx, pattern: activePattern, kind: "euclidean", pulses: 5,
-                        })}
-                        title="Fill 5/16 Euclidean rhythm"
-                      >
-                        Euc
-                      </button>
-                      <button
-                        type="button"
-                        className="stage-mini-btn is-danger"
-                        onClick={() => emit(FRONTEND_EVENTS.jamClearPattern, {
-                          lane: laneIdx, pattern: activePattern,
-                        })}
-                        title="Clear pattern"
-                      >
-                        ×
-                      </button>
                     </div>
                   </div>
 
-                  <div className="jam-step-grid">
-                    {Array.from({ length: 16 }, (_, i) => {
-                      const stepIdx = pageStart + i;
-                      const st = steps[stepIdx] ?? { active: false, note: lane.defaultNote, accent: false };
-                      const inRange = stepIdx < (pat.lengthSteps || 16);
-                      const isPlayhead = running && (currentStep % (pat.lengthSteps || 16)) === stepIdx;
-                      return (
-                        <button
-                          key={i}
-                          type="button"
-                          disabled={!inRange}
-                          className={`jam-step-cell ${st.active ? "is-on" : ""} ${st.accent ? "is-accent" : ""} ${isPlayhead ? "is-head" : ""} ${i % 4 === 0 ? "is-beat" : ""}`}
-                          onClick={() => emit(FRONTEND_EVENTS.jamToggleStep, {
-                            lane: laneIdx,
-                            pattern: activePattern,
-                            step: stepIdx,
-                          })}
-                          onContextMenu={(e) => {
-                            e.preventDefault();
-                            if (!inRange) return;
-                            const nextNote = ((Number(st.note ?? lane.defaultNote) + 2) % 24) + 36;
-                            emit(FRONTEND_EVENTS.jamSetStep, {
-                              lane: laneIdx,
-                              pattern: activePattern,
-                              step: stepIdx,
-                              active: true,
-                              note: nextNote,
-                              velocity: st.velocity ?? 100,
-                              accent: !st.accent,
-                              gate: st.gate ?? 0.5,
-                            });
-                          }}
-                          title={`Step ${stepIdx + 1}${st.active ? ` · ${formatMidiNote(st.note)}` : ""} (right-click to accent/shift note)`}
-                        >
-                          {lane.mode === "melodic" && st.active ? formatMidiNote(st.note) : ""}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  {/* Inline Polyphonic 2-Octave Piano Roll (0077) */}
+                  {rollOpen ? (
+                    <div className="jam-piano-roll">
+                      <div className="jam-sound-finder-head">
+                        <span className="jam-sound-finder-title">
+                          Piano Roll · {lane.name} · Bar {stepPage + 1} ({formatMidiNote(pianoRollBaseNote)}–{formatMidiNote(Math.min(127, pianoRollBaseNote + 23))})
+                        </span>
+                        <div className="jam-sound-finder-banks">
+                          <span className="jam-roll-label">Oct</span>
+                          <button
+                            type="button"
+                            className="stage-mini-btn"
+                            onClick={() => setPianoRollBaseNote((n) => Math.max(12, n - 12))}
+                          >
+                            −
+                          </button>
+                          <button
+                            type="button"
+                            className="stage-mini-btn"
+                            onClick={() => setPianoRollBaseNote((n) => Math.min(96, n + 12))}
+                          >
+                            +
+                          </button>
+                          <span className="jam-roll-label">Len</span>
+                          {[1, 2, 4, 8].map((len) => (
+                            <button
+                              key={len}
+                              type="button"
+                              className={`stage-mini-btn ${pianoRollBrushLen === len ? "is-learning" : ""}`}
+                              onClick={() => setPianoRollBrushLen(len)}
+                              title={`Draw notes ${len} step${len > 1 ? "s" : ""} long`}
+                            >
+                              {len}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            className={`stage-mini-btn ${isRecArmed ? "is-danger is-confirm" : ""}`}
+                            onClick={() => emit(FRONTEND_EVENTS.jamSetRecordLane, {
+                              lane: isRecArmed ? -1 : laneIdx,
+                            })}
+                          >
+                            {isRecArmed ? "● Recording MIDI" : "● Rec MIDI"}
+                          </button>
+                          <button
+                            type="button"
+                            className="stage-mini-btn"
+                            onClick={() => setPianoRollLane(null)}
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="jam-roll-grid-wrap">
+                        {Array.from({ length: 24 }, (_, rowIdx) => {
+                          const midiNote = pianoRollBaseNote + (23 - rowIdx);
+                          if (midiNote < 0 || midiNote > 127) return null;
+                          const pc = midiNote % 12;
+                          const isBlack = pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
+                          const isRootC = pc === 0;
+                          const rowNotes = polyNotes.filter((n) => n.note === midiNote);
+                          return (
+                            <div key={midiNote} className={`jam-roll-row ${isBlack ? "is-black" : ""} ${isRootC ? "is-c" : ""}`}>
+                              <button
+                                type="button"
+                                className={`jam-roll-key ${isBlack ? "is-black" : ""}`}
+                                onClick={() => emit(FRONTEND_EVENTS.jamPreviewNote, {
+                                  lane: laneIdx, note: midiNote, velocity: 110,
+                                })}
+                                title={`Audition ${formatMidiNote(midiNote)} (#${midiNote})`}
+                              >
+                                {formatMidiNote(midiNote)}
+                              </button>
+                              <div className="jam-roll-cells">
+                                {Array.from({ length: 16 }, (_, colIdx) => {
+                                  const stepIdx = pageStart + colIdx;
+                                  const inRange = stepIdx < (pat.lengthSteps || 16);
+                                  const isPlayhead = running && (currentStep % (pat.lengthSteps || 16)) === stepIdx;
+                                  const exactNote = rowNotes.find((n) => n.step === stepIdx);
+                                  const heldByNote = !exactNote && rowNotes.find(
+                                    (n) => stepIdx > n.step && stepIdx < n.step + (n.lengthSteps || 1),
+                                  );
+                                  return (
+                                    <button
+                                      key={colIdx}
+                                      type="button"
+                                      disabled={!inRange}
+                                      className={`jam-roll-cell ${exactNote ? "is-start" : ""} ${heldByNote ? "is-held" : ""} ${isPlayhead ? "is-head" : ""} ${colIdx % 4 === 0 ? "is-beat" : ""}`}
+                                      onClick={() => {
+                                        const targetStep = heldByNote ? heldByNote.step : stepIdx;
+                                        emit(FRONTEND_EVENTS.jamTogglePolyNote, {
+                                          lane: laneIdx,
+                                          pattern: activePattern,
+                                          step: targetStep,
+                                          note: midiNote,
+                                          lengthSteps: pianoRollBrushLen,
+                                          velocity: 105,
+                                        });
+                                      }}
+                                      title={`${formatMidiNote(midiNote)} · Step ${stepIdx + 1}`}
+                                    />
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* Interactive Sound Finder Pad Grid */}
+                  {finderOpen ? (
+                    <div className="jam-sound-finder">
+                      <div className="jam-sound-finder-head">
+                        <span className="jam-sound-finder-title">
+                          Sound Finder · {lane.name} (click any pad to audition &amp; select)
+                        </span>
+                        <div className="jam-sound-finder-banks">
+                          {SOUND_FINDER_BANKS.map((bank, bIdx) => (
+                            <button
+                              key={bank.label}
+                              type="button"
+                              className={`stage-mini-btn ${soundFinderBank === bIdx ? "is-learning" : ""}`}
+                              onClick={() => setSoundFinderBank(bIdx)}
+                            >
+                              {bank.label}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            className="stage-mini-btn"
+                            onClick={() => setSoundFinderLane(null)}
+                          >
+                            Done
+                          </button>
+                        </div>
+                      </div>
+                      <div className="jam-sound-finder-grid">
+                        {Array.from({ length: 24 }, (_, k) => {
+                          const midiNote = bankStart + k;
+                          if (midiNote > 127) return null;
+                          const selected = Number(lane.defaultNote) === midiNote;
+                          const hint = GM_DRUM_HINTS[midiNote];
+                          return (
+                            <button
+                              key={midiNote}
+                              type="button"
+                              className={`jam-sound-pad ${selected ? "is-selected" : ""}`}
+                              onClick={() => selectAndPreviewNote(laneIdx, lane, midiNote)}
+                              title={`MIDI ${midiNote} (${formatMidiNote(midiNote)})${hint ? ` · ${hint}` : ""}`}
+                            >
+                              <span className="jam-sound-pad-note">{formatMidiNote(midiNote)}</span>
+                              <span className="jam-sound-pad-hint">{hint || `#${midiNote}`}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ) : null}
                 </div>
               );
             })}

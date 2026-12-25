@@ -23,12 +23,14 @@ StepSequencer::StepSequencer()
 
 void StepSequencer::initDefaults()
 {
-    const char* defaultNames[maxLanes] = { "Kick", "Hat", "Perc", "Bass" };
-    const int   defaultNotes[maxLanes] = { 36, 42, 39, 36 };
+    const char* defaultNames[maxLanes] = { "Kick", "Hat", "Perc", "Bass", "Snare", "Open Hat", "Clap", "Synth" };
+    const int   defaultNotes[maxLanes] = { 36, 42, 39, 36, 38, 46, 39, 48 };
     const LaneMode defaultModes[maxLanes] = {
+        LaneMode::Drum, LaneMode::Drum, LaneMode::Drum, LaneMode::Melodic,
         LaneMode::Drum, LaneMode::Drum, LaneMode::Drum, LaneMode::Melodic
     };
 
+    live.numLanes = 4;
     for (int i = 0; i < maxLanes; ++i)
     {
         auto& lane = live.lanes[static_cast<size_t> (i)];
@@ -36,7 +38,7 @@ void StepSequencer::initDefaults()
         lane.mode = defaultModes[i];
         lane.targetKind = TargetKind::Chain;
         lane.targetChainId = "chain0";
-        lane.midiChannel = i + 1;
+        lane.midiChannel = (i % 16) + 1;
         lane.defaultNote = defaultNotes[i];
         lane.muted = false;
         for (auto& pat : lane.patterns)
@@ -58,7 +60,7 @@ void StepSequencer::setRunning (bool shouldRun)
 
 void StepSequencer::resetPhase()
 {
-    lastStepIndex = -1;
+    phaseResetPending.store (true, std::memory_order_release);
     currentStep.store (0, std::memory_order_release);
 }
 
@@ -115,6 +117,154 @@ void StepSequencer::setLaneMuted (int laneIndex, bool muted)
     const juce::ScopedLock sl (lock);
     live.lanes[static_cast<size_t> (laneIndex)].muted = muted;
     editVersion.fetch_add (1, std::memory_order_release);
+}
+
+int StepSequencer::getNumLanes() const
+{
+    const juce::ScopedLock sl (lock);
+    return live.numLanes;
+}
+
+int StepSequencer::addLane (int cloneFromLane)
+{
+    const juce::ScopedLock sl (lock);
+    if (live.numLanes >= maxLanes)
+        return -1;
+
+    const int newIdx = live.numLanes++;
+    auto& dst = live.lanes[static_cast<size_t> (newIdx)];
+    if (cloneFromLane >= 0 && cloneFromLane < newIdx)
+    {
+        const auto& src = live.lanes[static_cast<size_t> (cloneFromLane)];
+        dst.name = src.name + " " + juce::String (newIdx + 1);
+        dst.mode = src.mode;
+        dst.targetKind = src.targetKind;
+        dst.targetChainId = src.targetChainId;
+        dst.midiChannel = src.midiChannel;
+        dst.defaultNote = juce::jlimit (0, 127, src.defaultNote + 2);
+        dst.muted = false;
+    }
+    else
+    {
+        dst.name = "Lane " + juce::String (newIdx + 1);
+        dst.mode = LaneMode::Drum;
+        dst.targetKind = TargetKind::Chain;
+        dst.targetChainId = "chain0";
+        dst.midiChannel = (newIdx % 16) + 1;
+        dst.defaultNote = juce::jlimit (0, 127, 36 + newIdx * 2);
+        dst.muted = false;
+    }
+    for (auto& pat : dst.patterns)
+    {
+        pat.lengthSteps = 16;
+        for (auto& st : pat.steps)
+        {
+            st = {};
+            st.note = dst.defaultNote;
+        }
+    }
+    editVersion.fetch_add (1, std::memory_order_release);
+    return newIdx;
+}
+
+bool StepSequencer::removeLane (int laneIndex)
+{
+    const juce::ScopedLock sl (lock);
+    if (live.numLanes <= 1 || laneIndex < 0 || laneIndex >= live.numLanes)
+        return false;
+
+    for (int i = laneIndex; i < live.numLanes - 1; ++i)
+        live.lanes[static_cast<size_t> (i)] = live.lanes[static_cast<size_t> (i + 1)];
+    --live.numLanes;
+    editVersion.fetch_add (1, std::memory_order_release);
+    return true;
+}
+
+void StepSequencer::triggerPreviewNote (int laneIndex, int note, int velocity)
+{
+    const uint32_t l = static_cast<uint32_t> (juce::jlimit (0, maxLanes - 1, laneIndex));
+    const uint32_t n = static_cast<uint32_t> (juce::jlimit (0, 127, note));
+    const uint32_t v = static_cast<uint32_t> (juce::jlimit (1, 127, velocity));
+    const uint32_t packed = (1u << 24) | (l << 16) | (n << 8) | v;
+    pendingPreview.store (packed, std::memory_order_release);
+}
+
+void StepSequencer::processPreview (int numSamples, double sampleRate, const EventCallback& onEvent)
+{
+    refreshAudioSnapshotIfNeeded();
+    if (numSamples <= 0 || sampleRate <= 0.0)
+        return;
+
+    // 1. Handle active preview note-off expiry.
+    if (activePreview.sounding)
+    {
+        if (activePreview.remainingSamples < numSamples)
+        {
+            if (onEvent)
+            {
+                NoteEvent offEv;
+                offEv.laneIndex    = activePreview.laneIndex;
+                offEv.targetKind   = activePreview.targetKind;
+                offEv.midiChannel  = activePreview.midiChannel;
+                offEv.note         = activePreview.note;
+                offEv.velocity     = 0;
+                offEv.isNoteOn     = false;
+                offEv.sampleOffset = juce::jlimit (0, numSamples - 1, activePreview.remainingSamples);
+                onEvent (offEv, audioSnapshot.lanes[static_cast<size_t> (activePreview.laneIndex)].targetChainId);
+            }
+            activePreview.sounding = false;
+        }
+        else
+        {
+            activePreview.remainingSamples -= numSamples;
+        }
+    }
+
+    // 2. Consume a newly triggered preview note.
+    const uint32_t packed = pendingPreview.exchange (0u, std::memory_order_acq_rel);
+    if (packed == 0u)
+        return;
+
+    const int laneIdx = juce::jlimit (0, juce::jmax (0, audioSnapshot.numLanes - 1),
+                                      static_cast<int> ((packed >> 16) & 0xFFu));
+    const int note = static_cast<int> ((packed >> 8) & 0x7Fu);
+    const int vel  = static_cast<int> (packed & 0x7Fu);
+    const auto& lane = audioSnapshot.lanes[static_cast<size_t> (laneIdx)];
+
+    // Cut previous preview note if still ringing.
+    if (activePreview.sounding && onEvent)
+    {
+        NoteEvent offEv;
+        offEv.laneIndex    = activePreview.laneIndex;
+        offEv.targetKind   = activePreview.targetKind;
+        offEv.midiChannel  = activePreview.midiChannel;
+        offEv.note         = activePreview.note;
+        offEv.velocity     = 0;
+        offEv.isNoteOn     = false;
+        offEv.sampleOffset = 0;
+        onEvent (offEv, audioSnapshot.lanes[static_cast<size_t> (activePreview.laneIndex)].targetChainId);
+        activePreview.sounding = false;
+    }
+
+    if (onEvent)
+    {
+        NoteEvent onEv;
+        onEv.laneIndex    = laneIdx;
+        onEv.targetKind   = lane.targetKind;
+        onEv.midiChannel  = lane.midiChannel;
+        onEv.note         = note;
+        onEv.velocity     = vel;
+        onEv.isNoteOn     = true;
+        onEv.sampleOffset = 0;
+        onEvent (onEv, lane.targetChainId);
+    }
+
+    activePreview.sounding         = true;
+    activePreview.laneIndex        = laneIdx;
+    activePreview.note             = note;
+    activePreview.midiChannel      = lane.midiChannel;
+    activePreview.targetKind       = lane.targetKind;
+    activePreview.remainingSamples = juce::jmax (1, static_cast<int> (sampleRate * 0.14));
 }
 
 void StepSequencer::setPatternLength (int laneIndex, int patternIndex, int lengthSteps)
@@ -179,7 +329,188 @@ void StepSequencer::clearPattern (int laneIndex, int patternIndex)
         st.velocity = 100;
         st.gateFraction = 0.5f;
     }
+    for (auto& pn : pat.polyNotes)
+        pn = {};
     editVersion.fetch_add (1, std::memory_order_release);
+}
+
+bool StepSequencer::togglePolyNote (int laneIndex, int patternIndex, int stepIndex,
+                                    int note, int lengthSteps, int velocity)
+{
+    if (laneIndex < 0 || laneIndex >= maxLanes
+        || patternIndex < 0 || patternIndex >= maxPatterns
+        || stepIndex < 0 || stepIndex >= maxSteps)
+        return false;
+
+    const int clampedNote = juce::jlimit (0, 127, note);
+    const int clampedLen  = juce::jlimit (1, maxSteps, lengthSteps);
+    const int clampedVel  = juce::jlimit (1, 127, velocity);
+
+    const juce::ScopedLock sl (lock);
+    auto& pat = live.lanes[static_cast<size_t> (laneIndex)]
+                    .patterns[static_cast<size_t> (patternIndex)];
+
+    // If a note already exists at (stepIndex, clampedNote), remove it.
+    for (auto& pn : pat.polyNotes)
+    {
+        if (pn.active && pn.step == stepIndex && pn.note == clampedNote)
+        {
+            pn.active = false;
+            editVersion.fetch_add (1, std::memory_order_release);
+            return false;
+        }
+    }
+
+    // Otherwise insert into the first free slot.
+    for (auto& pn : pat.polyNotes)
+    {
+        if (! pn.active)
+        {
+            pn.active = true;
+            pn.step = stepIndex;
+            pn.note = clampedNote;
+            pn.lengthSteps = clampedLen;
+            pn.velocity = clampedVel;
+            editVersion.fetch_add (1, std::memory_order_release);
+            return true;
+        }
+    }
+    return false;
+}
+
+void StepSequencer::setRecordArmedLane (int laneIndex)
+{
+    const int clamped = (laneIndex >= 0 && laneIndex < maxLanes) ? laneIndex : -1;
+    recordArmedLane.store (clamped, std::memory_order_release);
+}
+
+void StepSequencer::captureLiveMidi (const juce::MidiBuffer& incomingMidi,
+                                     int64_t blockStartSample,
+                                     int numSamples,
+                                     double sampleRate,
+                                     double bpm)
+{
+    const int armed = recordArmedLane.load (std::memory_order_acquire);
+    if (armed < 0 || armed >= maxLanes || ! running.load (std::memory_order_acquire)
+        || numSamples <= 0 || sampleRate <= 0.0 || bpm <= 0.0)
+        return;
+
+    const double samplesPer16th = (sampleRate * 60.0) / (bpm * 4.0);
+    if (samplesPer16th < 1.0)
+        return;
+
+    const int patIdx = juce::jlimit (0, maxPatterns - 1,
+                                     activePattern.load (std::memory_order_acquire));
+    const int patLen = clampLengthSteps (
+        audioSnapshot.lanes[static_cast<size_t> (armed)]
+            .patterns[static_cast<size_t> (patIdx)].lengthSteps);
+
+    for (const auto metadata : incomingMidi)
+    {
+        const auto msg = metadata.getMessage();
+        const int64_t absSample = blockStartSample + metadata.samplePosition;
+        const int64_t qStep = static_cast<int64_t> (std::llround (static_cast<double> (absSample) / samplesPer16th));
+
+        if (msg.isNoteOn())
+        {
+            const int n = msg.getNoteNumber();
+            const int v = juce::jlimit (1, 127, static_cast<int> (msg.getVelocity()));
+            // Track in heldRecNotes so Note-Off computes the held length.
+            for (auto& h : heldRecNotes)
+            {
+                if (! h.held || (h.note == n && h.laneIndex == armed))
+                {
+                    h.held = true;
+                    h.note = n;
+                    h.velocity = v;
+                    h.laneIndex = armed;
+                    h.pattern = patIdx;
+                    h.startStep = qStep;
+                    break;
+                }
+            }
+        }
+        else if (msg.isNoteOff())
+        {
+            const int n = msg.getNoteNumber();
+            for (auto& h : heldRecNotes)
+            {
+                if (h.held && h.note == n && h.laneIndex == armed)
+                {
+                    h.held = false;
+                    const int dur = juce::jlimit (1, patLen,
+                                                  static_cast<int> (juce::jmax<int64_t> (1, qStep - h.startStep)));
+                    const int localStep = static_cast<int> (((h.startStep % patLen) + patLen) % patLen);
+                    const auto w = recWriteIdx.load (std::memory_order_relaxed);
+                    const auto r = recReadIdx.load (std::memory_order_acquire);
+                    if (w - r < static_cast<uint32_t> (recRingCapacity))
+                    {
+                        recRing[w & recRingMask] = RecordedNote {
+                            h.laneIndex, h.pattern, localStep, h.note, dur, h.velocity
+                        };
+                        recWriteIdx.store (w + 1, std::memory_order_release);
+                    }
+                    break;
+                }
+            }
+        }
+    }
+}
+
+bool StepSequencer::drainRecordedNotes()
+{
+    bool any = false;
+    auto r = recReadIdx.load (std::memory_order_relaxed);
+    const auto w = recWriteIdx.load (std::memory_order_acquire);
+    if (r == w)
+        return false;
+
+    const juce::ScopedLock sl (lock);
+    while (r != w)
+    {
+        const auto rec = recRing[r & recRingMask];
+        ++r;
+        if (rec.laneIndex < 0 || rec.laneIndex >= maxLanes
+            || rec.pattern < 0 || rec.pattern >= maxPatterns
+            || rec.step < 0 || rec.step >= maxSteps)
+            continue;
+
+        auto& pat = live.lanes[static_cast<size_t> (rec.laneIndex)]
+                        .patterns[static_cast<size_t> (rec.pattern)];
+        // Overwrite existing note at same (step, note) or insert into first free slot.
+        bool placed = false;
+        for (auto& pn : pat.polyNotes)
+        {
+            if (pn.active && pn.step == rec.step && pn.note == rec.note)
+            {
+                pn.lengthSteps = juce::jlimit (1, maxSteps, rec.lengthSteps);
+                pn.velocity = juce::jlimit (1, 127, rec.velocity);
+                placed = true;
+                any = true;
+                break;
+            }
+        }
+        if (! placed)
+        {
+            for (auto& pn : pat.polyNotes)
+            {
+                if (! pn.active)
+                {
+                    pn.active = true;
+                    pn.step = rec.step;
+                    pn.note = juce::jlimit (0, 127, rec.note);
+                    pn.lengthSteps = juce::jlimit (1, maxSteps, rec.lengthSteps);
+                    pn.velocity = juce::jlimit (1, 127, rec.velocity);
+                    any = true;
+                    break;
+                }
+            }
+        }
+    }
+    recReadIdx.store (r, std::memory_order_release);
+    if (any)
+        editVersion.fetch_add (1, std::memory_order_release);
+    return any;
 }
 
 void StepSequencer::fillFourOnFloor (int laneIndex, int patternIndex, int note)
@@ -296,24 +627,64 @@ void StepSequencer::refreshAudioSnapshotIfNeeded()
 
 void StepSequencer::flushActiveNotes (const EventCallback& onEvent)
 {
-    for (int i = 0; i < maxLanes; ++i)
+    for (auto& active : activeNotes)
     {
-        auto& active = activeNotes[static_cast<size_t> (i)];
         if (active.sounding)
         {
-            if (onEvent)
+            if (onEvent && active.laneIndex >= 0 && active.laneIndex < maxLanes)
             {
                 NoteEvent ev;
-                ev.laneIndex = i;
+                ev.laneIndex = active.laneIndex;
                 ev.targetKind = active.targetKind;
                 ev.midiChannel = active.midiChannel;
                 ev.note = active.note;
                 ev.velocity = 0;
                 ev.isNoteOn = false;
                 ev.sampleOffset = 0;
-                onEvent (ev, audioSnapshot.lanes[static_cast<size_t> (i)].targetChainId);
+                onEvent (ev, audioSnapshot.lanes[static_cast<size_t> (active.laneIndex)].targetChainId);
             }
             active.sounding = false;
+        }
+    }
+}
+
+void StepSequencer::registerActiveNote (int laneIndex, TargetKind targetKind, int midiChannel,
+                                        int note, int64_t offSample, const EventCallback& onEvent,
+                                        int offset)
+{
+    // If the same note on the same lane is already sounding, close it first.
+    for (auto& active : activeNotes)
+    {
+        if (active.sounding && active.laneIndex == laneIndex && active.note == note)
+        {
+            if (onEvent)
+            {
+                NoteEvent offEv;
+                offEv.laneIndex = laneIndex;
+                offEv.targetKind = active.targetKind;
+                offEv.midiChannel = active.midiChannel;
+                offEv.note = active.note;
+                offEv.velocity = 0;
+                offEv.isNoteOn = false;
+                offEv.sampleOffset = offset;
+                onEvent (offEv, audioSnapshot.lanes[static_cast<size_t> (laneIndex)].targetChainId);
+            }
+            active.sounding = false;
+            break;
+        }
+    }
+
+    for (auto& active : activeNotes)
+    {
+        if (! active.sounding)
+        {
+            active.sounding = true;
+            active.laneIndex = laneIndex;
+            active.targetKind = targetKind;
+            active.midiChannel = midiChannel;
+            active.note = note;
+            active.offSample = offSample;
+            return;
         }
     }
 }
@@ -325,6 +696,9 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
                                   const EventCallback& onEvent)
 {
     refreshAudioSnapshotIfNeeded();
+
+    if (phaseResetPending.exchange (false, std::memory_order_acq_rel))
+        lastStepIndex = -1;
 
     if (! running.load (std::memory_order_acquire)
         || numSamples <= 0 || sampleRate <= 0.0 || bpm <= 0.0)
@@ -339,13 +713,12 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
 
     const int64_t blockEndSample = blockStartSample + numSamples;
 
-    for (int i = 0; i < maxLanes; ++i)
+    for (auto& active : activeNotes)
     {
-        auto& active = activeNotes[static_cast<size_t> (i)];
-        const auto& lane = audioSnapshot.lanes[static_cast<size_t> (i)];
-        if (! active.sounding)
+        if (! active.sounding || active.laneIndex < 0 || active.laneIndex >= maxLanes)
             continue;
 
+        const auto& lane = audioSnapshot.lanes[static_cast<size_t> (active.laneIndex)];
         if (lane.muted || active.offSample < blockEndSample)
         {
             const int offset = lane.muted
@@ -354,7 +727,7 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
             if (onEvent)
             {
                 NoteEvent ev;
-                ev.laneIndex = i;
+                ev.laneIndex = active.laneIndex;
                 ev.targetKind = active.targetKind;
                 ev.midiChannel = active.midiChannel;
                 ev.note = active.note;
@@ -393,7 +766,8 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
                                          activePattern.load (std::memory_order_acquire));
         currentStep.store (static_cast<int> (stepNum % maxSteps), std::memory_order_release);
 
-        for (int i = 0; i < maxLanes; ++i)
+        const int activeLaneCount = juce::jlimit (1, maxLanes, audioSnapshot.numLanes);
+        for (int i = 0; i < activeLaneCount; ++i)
         {
             const auto& lane = audioSnapshot.lanes[static_cast<size_t> (i)];
             if (lane.muted)
@@ -402,68 +776,97 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
             const auto& pat = lane.patterns[static_cast<size_t> (patIdx)];
             const int len = clampLengthSteps (pat.lengthSteps);
             const int localStep = static_cast<int> (stepNum % len);
+
+            // 1. Standard step-grid trigger (Drum / single-note Melodic).
             const auto& st = pat.steps[static_cast<size_t> (localStep)];
-            if (! st.active)
-                continue;
-
-            auto& active = activeNotes[static_cast<size_t> (i)];
-            if (active.sounding && onEvent)
+            if (st.active)
             {
-                NoteEvent offEv;
-                offEv.laneIndex = i;
-                offEv.targetKind = active.targetKind;
-                offEv.midiChannel = active.midiChannel;
-                offEv.note = active.note;
-                offEv.velocity = 0;
-                offEv.isNoteOn = false;
-                offEv.sampleOffset = offset;
-                onEvent (offEv, lane.targetChainId);
-            }
+                const int note = (lane.mode == LaneMode::Drum) ? lane.defaultNote : st.note;
+                const int vel  = st.accent ? 127 : juce::jlimit (1, 127, st.velocity);
+                const int64_t gateSamples = juce::jmax<int64_t> (
+                    1, static_cast<int64_t> (std::llround (samplesPer16th * static_cast<double> (st.gateFraction))));
+                const int64_t offSample = stepSample + gateSamples;
 
-            const int note = (lane.mode == LaneMode::Drum) ? lane.defaultNote : st.note;
-            const int vel  = st.accent ? 127 : juce::jlimit (1, 127, st.velocity);
+                registerActiveNote (i, lane.targetKind, lane.midiChannel, note, offSample, onEvent, offset);
 
-            if (onEvent)
-            {
-                NoteEvent onEv;
-                onEv.laneIndex = i;
-                onEv.targetKind = lane.targetKind;
-                onEv.midiChannel = lane.midiChannel;
-                onEv.note = note;
-                onEv.velocity = vel;
-                onEv.isNoteOn = true;
-                onEv.sampleOffset = offset;
-                onEvent (onEv, lane.targetChainId);
-            }
-
-            const int64_t gateSamples = juce::jmax<int64_t> (
-                1, static_cast<int64_t> (std::llround (samplesPer16th * static_cast<double> (st.gateFraction))));
-            const int64_t offSample = stepSample + gateSamples;
-
-            if (offSample < blockEndSample)
-            {
                 if (onEvent)
                 {
-                    NoteEvent offEv;
-                    offEv.laneIndex = i;
-                    offEv.targetKind = lane.targetKind;
-                    offEv.midiChannel = lane.midiChannel;
-                    offEv.note = note;
-                    offEv.velocity = 0;
-                    offEv.isNoteOn = false;
-                    offEv.sampleOffset = juce::jlimit (offset, numSamples - 1,
-                                                       static_cast<int> (offSample - blockStartSample));
-                    onEvent (offEv, lane.targetChainId);
+                    NoteEvent onEv;
+                    onEv.laneIndex = i;
+                    onEv.targetKind = lane.targetKind;
+                    onEv.midiChannel = lane.midiChannel;
+                    onEv.note = note;
+                    onEv.velocity = vel;
+                    onEv.isNoteOn = true;
+                    onEv.sampleOffset = offset;
+                    onEvent (onEv, lane.targetChainId);
                 }
-                active.sounding = false;
+
+                if (offSample < blockEndSample)
+                {
+                    if (onEvent)
+                    {
+                        NoteEvent offEv;
+                        offEv.laneIndex = i;
+                        offEv.targetKind = lane.targetKind;
+                        offEv.midiChannel = lane.midiChannel;
+                        offEv.note = note;
+                        offEv.velocity = 0;
+                        offEv.isNoteOn = false;
+                        offEv.sampleOffset = juce::jlimit (offset, numSamples - 1,
+                                                           static_cast<int> (offSample - blockStartSample));
+                        onEvent (offEv, lane.targetChainId);
+                    }
+                    for (auto& a : activeNotes)
+                        if (a.sounding && a.laneIndex == i && a.note == note)
+                            a.sounding = false;
+                }
             }
-            else
+
+            // 2. Polyphonic Piano Roll notes starting at `localStep` (0077).
+            for (const auto& pn : pat.polyNotes)
             {
-                active.sounding = true;
-                active.note = note;
-                active.midiChannel = lane.midiChannel;
-                active.targetKind = lane.targetKind;
-                active.offSample = offSample;
+                if (! pn.active || pn.step != localStep)
+                    continue;
+
+                const int64_t gateSamples = juce::jmax<int64_t> (
+                    1, static_cast<int64_t> (std::llround (samplesPer16th * static_cast<double> (juce::jmax (1, pn.lengthSteps)) * 0.92)));
+                const int64_t offSample = stepSample + gateSamples;
+
+                registerActiveNote (i, lane.targetKind, lane.midiChannel, pn.note, offSample, onEvent, offset);
+
+                if (onEvent)
+                {
+                    NoteEvent onEv;
+                    onEv.laneIndex = i;
+                    onEv.targetKind = lane.targetKind;
+                    onEv.midiChannel = lane.midiChannel;
+                    onEv.note = pn.note;
+                    onEv.velocity = juce::jlimit (1, 127, pn.velocity);
+                    onEv.isNoteOn = true;
+                    onEv.sampleOffset = offset;
+                    onEvent (onEv, lane.targetChainId);
+                }
+
+                if (offSample < blockEndSample)
+                {
+                    if (onEvent)
+                    {
+                        NoteEvent offEv;
+                        offEv.laneIndex = i;
+                        offEv.targetKind = lane.targetKind;
+                        offEv.midiChannel = lane.midiChannel;
+                        offEv.note = pn.note;
+                        offEv.velocity = 0;
+                        offEv.isNoteOn = false;
+                        offEv.sampleOffset = juce::jlimit (offset, numSamples - 1,
+                                                           static_cast<int> (offSample - blockStartSample));
+                        onEvent (offEv, lane.targetChainId);
+                    }
+                    for (auto& a : activeNotes)
+                        if (a.sounding && a.laneIndex == i && a.note == pn.note)
+                            a.sounding = false;
+                }
             }
         }
     }
@@ -477,8 +880,10 @@ juce::var StepSequencer::toVar() const
     root->setProperty ("activePattern", activePattern.load (std::memory_order_acquire));
 
     juce::Array<juce::var> lanesArr;
-    for (const auto& lane : live.lanes)
+    const int laneCount = juce::jlimit (1, maxLanes, live.numLanes);
+    for (int li = 0; li < laneCount; ++li)
     {
+        const auto& lane = live.lanes[static_cast<size_t> (li)];
         auto* lObj = new juce::DynamicObject();
         lObj->setProperty ("name", lane.name);
         lObj->setProperty ("mode", lane.mode == LaneMode::Melodic ? "melodic" : "drum");
@@ -506,6 +911,19 @@ juce::var StepSequencer::toVar() const
                 stepsArr.add (juce::var (sObj));
             }
             pObj->setProperty ("steps", juce::var (stepsArr));
+            juce::Array<juce::var> polyArr;
+            for (const auto& pn : pat.polyNotes)
+            {
+                if (! pn.active)
+                    continue;
+                auto* pnObj = new juce::DynamicObject();
+                pnObj->setProperty ("step", pn.step);
+                pnObj->setProperty ("note", pn.note);
+                pnObj->setProperty ("lengthSteps", pn.lengthSteps);
+                pnObj->setProperty ("velocity", pn.velocity);
+                polyArr.add (juce::var (pnObj));
+            }
+            pObj->setProperty ("polyNotes", juce::var (polyArr));
             patsArr.add (juce::var (pObj));
         }
         lObj->setProperty ("patterns", juce::var (patsArr));
@@ -529,7 +947,8 @@ void StepSequencer::fromVar (const juce::var& v)
 
     if (auto* lanesArr = root->getProperty ("lanes").getArray())
     {
-        const int count = juce::jmin (maxLanes, lanesArr->size());
+        const int count = juce::jlimit (1, maxLanes, lanesArr->size());
+        live.numLanes = count;
         for (int i = 0; i < count; ++i)
         {
             auto* lObj = (*lanesArr)[i].getDynamicObject();
@@ -574,6 +993,22 @@ void StepSequencer::fromVar (const juce::var& v)
                             st.accent = static_cast<bool> (sObj->getProperty ("accent"));
                             st.gateFraction = juce::jlimit (0.1f, 0.95f,
                                                             static_cast<float> (sObj->getProperty ("gate")));
+                        }
+                    }
+                    if (auto* polyArr = pObj->getProperty ("polyNotes").getArray())
+                    {
+                        int dstIdx = 0;
+                        for (int k = 0; k < polyArr->size() && dstIdx < maxPolyNotesPerPattern; ++k)
+                        {
+                            auto* pnObj = (*polyArr)[k].getDynamicObject();
+                            if (pnObj == nullptr)
+                                continue;
+                            auto& pn = pat.polyNotes[static_cast<size_t> (dstIdx++)];
+                            pn.active = true;
+                            pn.step = juce::jlimit (0, maxSteps - 1, static_cast<int> (pnObj->getProperty ("step")));
+                            pn.note = juce::jlimit (0, 127, static_cast<int> (pnObj->getProperty ("note")));
+                            pn.lengthSteps = juce::jlimit (1, maxSteps, static_cast<int> (pnObj->getProperty ("lengthSteps")));
+                            pn.velocity = juce::jlimit (1, 127, static_cast<int> (pnObj->getProperty ("velocity")));
                         }
                     }
                 }

@@ -351,16 +351,21 @@ AGENTS.md. The MIDI input limitation is:
   `TemporaryFile` writes and safe-filename guards. Loading a Rig applies its chain bundle through
   `applyChainState` (deferred restore) and installs its Scenes and Stompboxes.
 
-## Jam Mode: 4-Lane Step Sequencer & 4-Lane Synced Looper (0073–0075)
+## Jam Mode: Step Sequencer, Piano Roll & Synced Looper (0073–0077)
 
-- **Step Sequencer (`Source/StepSequencer.h/.cpp`)**: 4 assignable lanes × 4 pattern banks (`A/B/C/D`)
-  × up to 64 steps (1–4 bars of 16th notes), supporting Drum-trigger and Melodic-note modes plus
-  1-click techno generators (`fillFourOnFloor`, `fillOffbeatHats`, `fillRollingBass`, `fillEuclidean`).
-  In `processBlock`, `advanceBlock()` runs lock-free against an audio-thread snapshot (`tryEnter()`),
-  tracks active notes so every Note-On gets a matching Note-Off, switches queued patterns on the next
-  bar downbeat, routes `Chain`-targeted notes into the target `PluginChain`'s `midiForChain` buffer
-  via a fixed-size `jamPendingNotes` array, and pushes `MidiOut`-targeted notes onto `MidiSendQueue`'s
-  lock-free note ring (`MidiClockOutput::sendNoteOn`/`sendNoteOff`).
+- **Step Sequencer (`Source/StepSequencer.h/.cpp`)**: up to **8 dynamic lanes** (default 4, with
+  `+Row` / `+Sub` cloning the target VST chain/MIDI channel) × 4 pattern banks (`A/B/C/D`) × up to
+  64 steps (per-lane `1b..4b` length), supporting Drum-trigger, Melodic, and **polyphonic Piano Roll**
+  modes (up to 128 multi-step `PolyNote`s per pattern, 64-voice audio-thread active-note tracker for
+  sample-accurate Note-Offs) plus 1-click techno generators (`fillFourOnFloor`, `fillOffbeatHats`,
+  `fillRollingBass`, `fillEuclidean`). `triggerPreviewNote()` / `processPreview()` audition notes
+  live (~140 ms gate) even while the clock is stopped. `captureLiveMidi()` / `drainRecordedNotes()`
+  quantize live MIDI keyboard overdub notes onto the nearest 16th step with held note lengths via a
+  lock-free SPSC ring (0077). In `processBlock`, `advanceBlock()` runs lock-free against an
+  audio-thread snapshot (`tryEnter()`, refreshed even while stopped so Step 0 always fires on the
+  first block), switches queued patterns on the next bar downbeat, routes `Chain`-targeted notes
+  into the target `PluginChain`'s `midiForChain` buffer via `jamPendingNotes`, and pushes
+  `MidiOut`-targeted notes onto `MidiSendQueue`'s lock-free note ring.
 - **4-Lane Clock-Synced Looper (`Source/MultiTrackLooper.h/.cpp`)**: preallocates 4 stereo loop lanes
   in `prepare()` (`Bass`, `Guitar`, `Lead`, `Texture`, configurable 1/2/4/8/16 bars). Arming Record,
   Overdub, or Play/Stop quantizes cleanly to the next master bar downbeat; Mute fires immediately with

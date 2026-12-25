@@ -469,12 +469,17 @@ behaviour.
 - **`JamMode.jsx`**: Master MIDI Clock Start/Stop (`Space`), BPM + Tap, 4-beat LED strip, in-place
   Tuner (`T`), Theme toggle, Bounce-to-Library, Jam Sets drawer, and MIDI Learn overlay; **01 ·
   Instruments** (unified with Studio FX Chains for instant mute-drops and volume), **02 · Sequencer**
-  (4 lanes × A/B/C/D patterns × 16-step bar pages, VST3 Chain or MIDI Out Ch 1–16 routing, 1-click
-  techno starters), and **03 · Synced Looper** (4 bar-quantized guitar/bass loop pads, keys `1`–`4`).
+  (up to 8 inline-renameable rows × A/B/C/D patterns × 16-step bar pages, per-row `1b..4b` length,
+  `+Sub` / `+Row`, VST3 Chain or MIDI Out Ch 1–16 routing, live `▶ / − / +` note audition stepper,
+  24-pad chromatic **Sound Finder** with GM drum hints, inline **2-octave Polyphonic Piano Roll**
+  with `1/2/4/8`-step length brush, and per-row `● Rec` live MIDI keyboard overdub), and **03 ·
+  Synced Looper** (4 bar-quantized guitar/bass loop pads, keys `1`–`4`).
 - **Bridge events**: `frontendGetJamState`, `frontendJamSetRunning`, `frontendJamQueuePattern`,
   `frontendJamToggleStep`, `frontendJamSetStep`, `frontendJamSetPatternLength`,
   `frontendJamClearPattern`, `frontendJamGeneratePattern`, `frontendJamSetLaneConfig`,
-  `frontendJamSetLaneMuted`, `frontendJamLoopRecord`, `frontendJamLoopPlayToggle`,
-  `frontendJamLoopSetBars`, `frontendJamLoopSetMuted`, `frontendJamLoopSetGainDb`,
-  `frontendJamLoopClear`, `frontendJamSaveSet`, `frontendJamLoadSet`, `frontendJamDeleteSet`,
+  `frontendJamSetLaneMuted`, `frontendJamPreviewNote`, `frontendJamAddLane`,
+  `frontendJamRemoveLane`, `frontendJamTogglePolyNote`, `frontendJamSetRecordLane`,
+  `frontendJamLoopRecord`, `frontendJamLoopPlayToggle`, `frontendJamLoopSetBars`,
+  `frontendJamLoopSetMuted`, `frontendJamLoopSetGainDb`, `frontendJamLoopClear`,
+  `frontendJamSaveSet`, `frontendJamLoadSet`, `frontendJamDeleteSet`,
   `frontendJamBounceToLibrary`, and `backendJamState`.

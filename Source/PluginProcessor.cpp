@@ -1878,33 +1878,50 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
     jamPendingNoteCount = 0;
     const bool jamIsRunning = jamRunning.load (std::memory_order_acquire);
     const int64_t jamBlockStartPos = jamSamplePos.load (std::memory_order_acquire);
-    if (jamIsRunning || stepSequencer.isRunning())
+    auto dispatchSeqEvent = [this] (const StepSequencer::NoteEvent& ev, const juce::String& targetChainId)
     {
+        if (ev.targetKind == StepSequencer::TargetKind::MidiOut)
+        {
+            if (ev.isNoteOn)
+                midiClockOutput.sendNoteOn (ev.midiChannel, ev.note, ev.velocity);
+            else
+                midiClockOutput.sendNoteOff (ev.midiChannel, ev.note);
+        }
+        else if (jamPendingNoteCount < maxPendingSeqNotes)
+        {
+            auto& dst = jamPendingNotes[static_cast<size_t> (jamPendingNoteCount++)];
+            dst.laneIndex    = ev.laneIndex;
+            dst.midiChannel  = ev.midiChannel;
+            dst.note         = ev.note;
+            dst.velocity     = ev.velocity;
+            dst.isNoteOn     = ev.isNoteOn;
+            dst.sampleOffset = ev.sampleOffset;
+            targetChainId.copyToUTF8 (dst.chainId, sizeof (dst.chainId));
+        }
+    };
+    if (jamIsRunning)
+    {
+        // Capture live MIDI keyboard notes into any record-armed Jam lane (0077).
+        if (! midiMessages.isEmpty())
+            stepSequencer.captureLiveMidi (midiMessages, jamBlockStartPos, numSamples,
+                                           currentSampleRate,
+                                           static_cast<double> (bpm.load (std::memory_order_acquire)));
+
         stepSequencer.advanceBlock (
             jamBlockStartPos, numSamples, currentSampleRate,
             static_cast<double> (bpm.load (std::memory_order_acquire)),
-            [this] (const StepSequencer::NoteEvent& ev, const juce::String& targetChainId)
-            {
-                if (ev.targetKind == StepSequencer::TargetKind::MidiOut)
-                {
-                    if (ev.isNoteOn)
-                        midiClockOutput.sendNoteOn (ev.midiChannel, ev.note, ev.velocity);
-                    else
-                        midiClockOutput.sendNoteOff (ev.midiChannel, ev.note);
-                }
-                else if (jamPendingNoteCount < maxPendingSeqNotes)
-                {
-                    auto& dst = jamPendingNotes[static_cast<size_t> (jamPendingNoteCount++)];
-                    dst.laneIndex    = ev.laneIndex;
-                    dst.midiChannel  = ev.midiChannel;
-                    dst.note         = ev.note;
-                    dst.velocity     = ev.velocity;
-                    dst.isNoteOn     = ev.isNoteOn;
-                    dst.sampleOffset = ev.sampleOffset;
-                    targetChainId.copyToUTF8 (dst.chainId, sizeof (dst.chainId));
-                }
-            });
+            dispatchSeqEvent);
     }
+    else
+    {
+        // Keep audio snapshot fresh and flush any hanging notes while stopped
+        // so pressing Start always fires Step 0 on the very first block.
+        stepSequencer.advanceBlock (0, 0, currentSampleRate,
+                                    static_cast<double> (bpm.load (std::memory_order_acquire)),
+                                    dispatchSeqEvent);
+    }
+    // Always process one-shot note audition even when clock is stopped.
+    stepSequencer.processPreview (numSamples, currentSampleRate, dispatchSeqEvent);
 
     bool soloActive = false;
     for (auto& chain : blockChains)
@@ -5908,6 +5925,10 @@ void BluePrinterAudioProcessor::timerCallback()
     collectRetiredClickBuffers();
     collectRetiredPlaybackSnippets();
 
+    // Commit any live MIDI keyboard notes captured in Jam Mode (0077).
+    if (stepSequencer.drainRecordedNotes())
+        listeners.call ([](Listener& l) { l.jamStateChanged(); });
+
     // Host-reported plugin delay compensation (0046): the audio thread
     // publishes the effective uniform latency; report it to the host only
     // when it changes, and only from this message-thread timer (never from
@@ -7773,6 +7794,7 @@ juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
     obj->setProperty ("activePattern", stepSequencer.getActivePattern());
     obj->setProperty ("queuedPattern", stepSequencer.getQueuedPattern());
     obj->setProperty ("currentStep", stepSequencer.getCurrentStep());
+    obj->setProperty ("recordArmedLane", stepSequencer.getRecordArmedLane());
     obj->setProperty ("activeSetId", activeJamSetId);
     obj->setProperty ("activeSetName", activeJamSetName);
     obj->setProperty ("sequencer", stepSequencer.toVar());
@@ -7839,9 +7861,11 @@ void BluePrinterAudioProcessor::setJamRunning (bool enabled)
 
     if (enabled)
     {
-        jamSamplePos.store (0, std::memory_order_release);
+        // Order matters: reset phase and sample pos BEFORE flipping jamRunning
+        // so the very first audio block sees pos=0 and lastStepIndex=-1.
         stepSequencer.resetPhase();
         stepSequencer.setRunning (true);
+        jamSamplePos.store (0, std::memory_order_release);
         jamRunning.store (true, std::memory_order_release);
         setMidiClockEnabled (true);
     }
@@ -7924,6 +7948,42 @@ void BluePrinterAudioProcessor::jamSetLaneConfig (int laneIndex, const juce::Str
 void BluePrinterAudioProcessor::jamSetLaneMuted (int laneIndex, bool muted)
 {
     stepSequencer.setLaneMuted (laneIndex, muted);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamPreviewNote (int laneIndex, int note, int velocity)
+{
+    const auto lane = stepSequencer.getLaneCopy (laneIndex);
+    if (lane.targetKind == StepSequencer::TargetKind::MidiOut && ! midiClockOutput.isOpen())
+        midiClockOutput.open();
+    stepSequencer.triggerPreviewNote (laneIndex, note, velocity);
+}
+
+void BluePrinterAudioProcessor::jamAddLane (int cloneFromLane)
+{
+    if (stepSequencer.addLane (cloneFromLane) >= 0)
+        listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamRemoveLane (int laneIndex)
+{
+    if (stepSequencer.removeLane (laneIndex))
+        listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamTogglePolyNote (int laneIndex, int patternIndex, int stepIndex,
+                                                   int note, int lengthSteps, int velocity)
+{
+    const bool added = stepSequencer.togglePolyNote (laneIndex, patternIndex, stepIndex,
+                                                     note, lengthSteps, velocity);
+    if (added)
+        jamPreviewNote (laneIndex, note, velocity);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetRecordLane (int laneIndex)
+{
+    stepSequencer.setRecordArmedLane (laneIndex);
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
 }
 

@@ -288,6 +288,11 @@ public:
     static constexpr const char* frontendJamGeneratePatternEvent   = "frontendJamGeneratePattern";
     static constexpr const char* frontendJamSetLaneConfigEvent     = "frontendJamSetLaneConfig";
     static constexpr const char* frontendJamSetLaneMutedEvent      = "frontendJamSetLaneMuted";
+    static constexpr const char* frontendJamPreviewNoteEvent       = "frontendJamPreviewNote";
+    static constexpr const char* frontendJamAddLaneEvent           = "frontendJamAddLane";
+    static constexpr const char* frontendJamRemoveLaneEvent        = "frontendJamRemoveLane";
+    static constexpr const char* frontendJamTogglePolyNoteEvent    = "frontendJamTogglePolyNote";
+    static constexpr const char* frontendJamSetRecordLaneEvent     = "frontendJamSetRecordLane";
     static constexpr const char* frontendJamLoopRecordEvent        = "frontendJamLoopRecord";
     static constexpr const char* frontendJamLoopPlayToggleEvent    = "frontendJamLoopPlayToggle";
     static constexpr const char* frontendJamLoopSetBarsEvent       = "frontendJamLoopSetBars";

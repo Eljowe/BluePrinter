@@ -10100,43 +10100,272 @@ html[data-theme="dark"] .snippet-waveform[data-has-color="true"] {
   gap: 6px;
 }
 
-.jam-seq-lane {
-  display: grid;
-  grid-template-columns: minmax(250px, 310px) 1fr;
-  gap: 8px;
-  align-items: center;
-  padding: 6px 8px;
+.jam-seq-lane-wrap {
   border: 1px solid var(--line);
   background: var(--panel);
+  display: flex;
+  flex-direction: column;
 }
 
-.jam-seq-lane.is-muted {
+.jam-seq-lane-wrap.is-muted {
   opacity: 0.55;
 }
 
+.jam-seq-lane {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+}
+
 .jam-seq-lane-meta {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.jam-lane-name-input {
+  width: 82px;
+  height: 22px;
+  padding: 0 5px;
+  border: 1px solid var(--line-soft);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-display);
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.jam-lane-name-input:focus {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.jam-lane-select {
+  height: 22px;
+  max-width: 130px;
+  padding: 0 20px 0 5px;
+  border: 1px solid var(--line-mid);
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.6rem;
+}
+
+.jam-len-select {
+  height: 22px;
+  width: 48px;
+  padding: 0 16px 0 5px;
+  border: 1px solid var(--line-mid);
+  background-color: var(--bg);
+  color: var(--ink);
+  font-family: var(--mono);
+  font-size: 0.6rem;
+}
+
+.jam-note-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.jam-note-btn {
+  min-width: 34px;
+  text-align: center;
+}
+
+.jam-sound-finder {
+  border-top: 1px solid var(--line);
+  background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jam-sound-finder-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.jam-sound-finder-title {
+  font-family: var(--mono);
+  font-size: 0.62rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-2);
+}
+
+.jam-sound-finder-banks {
   display: flex;
   align-items: center;
   gap: 4px;
   flex-wrap: wrap;
 }
 
-.jam-lane-name {
-  font-family: var(--font-display);
-  font-size: 0.78rem;
-  font-weight: 700;
-  min-width: 42px;
+.jam-sound-finder-grid {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  gap: 4px;
 }
 
-.jam-lane-select {
-  height: 22px;
-  max-width: 112px;
-  padding: 0 4px;
+.jam-sound-pad {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  padding: 5px 2px;
   border: 1px solid var(--line-mid);
+  background: var(--panel);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.jam-sound-pad:hover {
+  border-color: var(--accent);
+  background: var(--accent-dim);
+}
+
+.jam-sound-pad.is-selected {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+  color: var(--on-ink);
+}
+
+.jam-sound-pad-note {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+}
+
+.jam-sound-pad-hint {
+  font-family: var(--mono);
+  font-size: 0.52rem;
+  opacity: 0.8;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 100%;
+}
+
+/* Inline Polyphonic 2-Octave Piano Roll (0077) */
+.jam-piano-roll {
+  border-top: 1px solid var(--line);
   background: var(--bg);
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jam-roll-label {
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--ink-3);
+  margin-left: 4px;
+}
+
+.jam-roll-grid-wrap {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  max-height: 310px;
+  overflow-y: auto;
+  background: var(--panel);
+}
+
+.jam-roll-row {
+  display: grid;
+  grid-template-columns: 44px 1fr;
+  border-bottom: 1px solid var(--line-soft);
+}
+
+.jam-roll-row.is-c {
+  border-bottom-color: var(--line-mid);
+}
+
+.jam-roll-row:last-child {
+  border-bottom: none;
+}
+
+.jam-roll-row.is-black {
+  background: var(--bg);
+}
+
+.jam-roll-key {
+  appearance: none;
+  border: none;
+  border-right: 1px solid var(--line);
+  background: var(--panel);
   color: var(--ink);
   font-family: var(--mono);
-  font-size: 0.6rem;
+  font-size: 0.54rem;
+  font-weight: 700;
+  height: 18px;
+  padding: 0 4px;
+  text-align: right;
+  cursor: pointer;
+}
+
+.jam-roll-key.is-black {
+  background: var(--panel-2);
+  color: var(--ink-2);
+}
+
+.jam-roll-key:hover {
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.jam-roll-cells {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+}
+
+.jam-roll-cell {
+  appearance: none;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-right: 1px solid var(--line-soft);
+  background: transparent;
+  cursor: pointer;
+}
+
+.jam-roll-cell.is-beat {
+  border-left: 1px solid var(--line-mid);
+}
+
+.jam-roll-cell:hover:not(:disabled) {
+  background: var(--accent-dim);
+}
+
+.jam-roll-cell.is-start {
+  background: var(--accent-strong);
+  border-right-color: var(--accent-strong);
+}
+
+.jam-roll-cell.is-held {
+  background: var(--accent-border);
+}
+
+.jam-roll-cell.is-head {
+  box-shadow: inset 2px 0 0 var(--ink);
+}
+
+.jam-roll-cell:disabled {
+  opacity: 0.25;
+  cursor: default;
 }
 
 .jam-gen-btns {

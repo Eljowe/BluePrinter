@@ -796,6 +796,12 @@ public:
                            const juce::String& mode, const juce::String& targetKind,
                            const juce::String& targetChainId, int midiChannel, int defaultNote);
     void jamSetLaneMuted (int laneIndex, bool muted);
+    void jamPreviewNote (int laneIndex, int note, int velocity = 110);
+    void jamAddLane (int cloneFromLane = -1);
+    void jamRemoveLane (int laneIndex);
+    void jamTogglePolyNote (int laneIndex, int patternIndex, int stepIndex,
+                            int note, int lengthSteps = 1, int velocity = 100);
+    void jamSetRecordLane (int laneIndex);
     void jamLoopRecord (int laneIndex);
     void jamLoopPlayToggle (int laneIndex);
     void jamLoopSetBars (int laneIndex, int bars);

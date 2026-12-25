@@ -20,9 +20,11 @@
 class StepSequencer
 {
 public:
-    static constexpr int maxLanes    = 4;
-    static constexpr int maxPatterns = 4; // A, B, C, D
-    static constexpr int maxSteps    = 64; // up to 4 bars of 16th notes
+    static constexpr int maxLanes               = 8;
+    static constexpr int maxPatterns            = 4; // A, B, C, D
+    static constexpr int maxSteps               = 64; // up to 4 bars of 16th notes
+    static constexpr int maxPolyNotesPerPattern = 128;
+    static constexpr int maxActivePolyNotes     = 64;
 
     enum class LaneMode : int
     {
@@ -45,10 +47,20 @@ public:
         float gateFraction = 0.5f;  // 0.1..0.95 of one 16th step
     };
 
+    struct PolyNote
+    {
+        bool active      = false;
+        int  step        = 0;   // 0..maxSteps-1
+        int  note        = 60;  // 0..127
+        int  lengthSteps = 1;   // 1..maxSteps
+        int  velocity    = 100; // 1..127
+    };
+
     struct Pattern
     {
         int lengthSteps = 16; // 16, 32, 48, or 64
         std::array<Step, maxSteps> steps {};
+        std::array<PolyNote, maxPolyNotesPerPattern> polyNotes {};
     };
 
     struct Lane
@@ -101,10 +113,33 @@ public:
                         int midiChannel,
                         int defaultNote);
     void setLaneMuted (int laneIndex, bool muted);
+    int  addLane (int cloneFromLane = -1);
+    bool removeLane (int laneIndex);
+    int  getNumLanes() const;
     void setPatternLength (int laneIndex, int patternIndex, int lengthSteps);
     void setStep (int laneIndex, int patternIndex, int stepIndex, const Step& step);
     void toggleStep (int laneIndex, int patternIndex, int stepIndex);
+    // Toggle a polyphonic Piano Roll note at (step, note). Returns true if added,
+    // false if removed.
+    bool togglePolyNote (int laneIndex, int patternIndex, int stepIndex,
+                         int note, int lengthSteps = 1, int velocity = 100);
     void clearPattern (int laneIndex, int patternIndex);
+
+    // Live MIDI keyboard overdub recording (0077). -1 = disarmed.
+    void setRecordArmedLane (int laneIndex);
+    int  getRecordArmedLane() const { return recordArmedLane.load (std::memory_order_acquire); }
+
+    // Audio thread: quantize incoming MIDI keyboard notes into a lock-free ring
+    // whenever a lane is record-armed and the sequencer is running.
+    void captureLiveMidi (const juce::MidiBuffer& incomingMidi,
+                          int64_t blockStartSample,
+                          int numSamples,
+                          double sampleRate,
+                          double bpm);
+
+    // Message thread: commit any captured live keyboard notes into `live`.
+    // Returns true if at least one note was added.
+    bool drainRecordedNotes();
 
     // 1-click techno pattern generators (message thread).
     void fillFourOnFloor (int laneIndex, int patternIndex, int note = -1);
@@ -127,6 +162,12 @@ public:
     // Flush any sounding notes immediately (e.g. when stopping clock).
     void flushActiveNotes (const EventCallback& onEvent);
 
+    // Queue a one-shot note audition (~120 ms gate) on `laneIndex` so the user
+    // can preview sounds on a VST3 chain or MIDI Out device even while the
+    // sequencer clock is stopped. Lock-free audio-thread consumption.
+    void triggerPreviewNote (int laneIndex, int note, int velocity = 110);
+    void processPreview (int numSamples, double sampleRate, const EventCallback& onEvent);
+
     // JSON persistence (message thread).
     juce::var toVar() const;
     void fromVar (const juce::var& v);
@@ -134,20 +175,45 @@ public:
 private:
     struct StateSnapshot
     {
+        int numLanes = 4;
         std::array<Lane, maxLanes> lanes {};
     };
 
     struct ActiveNote
     {
         bool       sounding       = false;
+        int        laneIndex      = 0;
         int        note           = 0;
         int        midiChannel    = 1;
         TargetKind targetKind     = TargetKind::Chain;
         int64_t    offSample      = 0;
     };
 
+    struct HeldRecNote
+    {
+        bool    held      = false;
+        int     note      = 0;
+        int     velocity  = 100;
+        int     laneIndex = 0;
+        int     pattern   = 0;
+        int64_t startStep = 0;
+    };
+
+    struct RecordedNote
+    {
+        int laneIndex   = 0;
+        int pattern     = 0;
+        int step        = 0;
+        int note        = 60;
+        int lengthSteps = 1;
+        int velocity    = 100;
+    };
+
     void initDefaults();
     void refreshAudioSnapshotIfNeeded();
+    void registerActiveNote (int laneIndex, TargetKind targetKind, int midiChannel,
+                             int note, int64_t offSample, const EventCallback& onEvent,
+                             int offset);
 
     mutable juce::CriticalSection lock;
     StateSnapshot live;
@@ -157,12 +223,36 @@ private:
     StateSnapshot audioSnapshot;
     uint64_t audioSnapshotVersion = 0;
     int64_t  lastStepIndex        = -1;
-    std::array<ActiveNote, maxLanes> activeNotes {};
+    std::array<ActiveNote, maxActivePolyNotes> activeNotes {};
+    std::array<HeldRecNote, 16> heldRecNotes {};
 
-    std::atomic<bool> running       { false };
-    std::atomic<int>  activePattern { 0 };
-    std::atomic<int>  queuedPattern { -1 };
-    std::atomic<int>  currentStep   { 0 };
+    // Lock-free SPSC ring for live MIDI keyboard -> message thread commit.
+    static constexpr int recRingCapacity = 64;
+    static constexpr uint32_t recRingMask = static_cast<uint32_t> (recRingCapacity - 1);
+    std::array<RecordedNote, recRingCapacity> recRing {};
+    std::atomic<uint32_t> recWriteIdx { 0 };
+    std::atomic<uint32_t> recReadIdx  { 0 };
+
+    std::atomic<bool> running           { false };
+    std::atomic<bool> phaseResetPending { false };
+    std::atomic<int>  activePattern     { 0 };
+    std::atomic<int>  queuedPattern     { -1 };
+    std::atomic<int>  currentStep       { 0 };
+    std::atomic<int>  recordArmedLane   { -1 };
+
+    // Lock-free one-shot note audition mailbox:
+    // packed = (1 << 24) | (lane << 16) | (note << 8) | velocity
+    std::atomic<uint32_t> pendingPreview { 0u };
+    struct ActivePreview
+    {
+        bool       sounding         = false;
+        int        laneIndex        = 0;
+        int        note             = 36;
+        int        midiChannel      = 1;
+        TargetKind targetKind       = TargetKind::Chain;
+        int        remainingSamples = 0;
+    };
+    ActivePreview activePreview;
 };
 
 // Persisted Jam Set document (BPM + sequencer state + loop lane bar lengths)

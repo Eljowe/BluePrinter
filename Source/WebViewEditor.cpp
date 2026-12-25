@@ -964,6 +964,40 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                 processor.jamSetLaneMuted (static_cast<int> (obj->getProperty ("lane")),
                                            static_cast<bool> (obj->getProperty ("muted")));
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamPreviewNoteEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamPreviewNote (static_cast<int> (obj->getProperty ("lane")),
+                                          static_cast<int> (obj->getProperty ("note")),
+                                          obj->hasProperty ("velocity") ? static_cast<int> (obj->getProperty ("velocity")) : 110);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamAddLaneEvent, [&processor](juce::var data)
+        {
+            const int cloneFrom = (data.isObject() && data.hasProperty ("cloneFrom"))
+                ? static_cast<int> (data.getProperty ("cloneFrom", -1)) : -1;
+            processor.jamAddLane (cloneFrom);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamRemoveLaneEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamRemoveLane (static_cast<int> (obj->getProperty ("lane")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamTogglePolyNoteEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamTogglePolyNote (
+                    static_cast<int> (obj->getProperty ("lane")),
+                    static_cast<int> (obj->getProperty ("pattern")),
+                    static_cast<int> (obj->getProperty ("step")),
+                    static_cast<int> (obj->getProperty ("note")),
+                    obj->hasProperty ("lengthSteps") ? static_cast<int> (obj->getProperty ("lengthSteps")) : 1,
+                    obj->hasProperty ("velocity") ? static_cast<int> (obj->getProperty ("velocity")) : 100);
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetRecordLaneEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamSetRecordLane (static_cast<int> (obj->getProperty ("lane")));
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendJamLoopRecordEvent, [&processor](juce::var data)
         {
             if (auto* obj = data.getDynamicObject())
