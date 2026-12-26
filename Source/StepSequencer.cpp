@@ -334,6 +334,92 @@ void StepSequencer::clearPattern (int laneIndex, int patternIndex)
     editVersion.fetch_add (1, std::memory_order_release);
 }
 
+bool StepSequencer::transposePattern (int laneIndex, int patternIndex, int semitones)
+{
+    if (laneIndex < 0 || laneIndex >= maxLanes || patternIndex < 0 || patternIndex >= maxPatterns)
+        return false;
+
+    const juce::ScopedLock sl (lock);
+    auto& pat = live.lanes[static_cast<size_t> (laneIndex)]
+                    .patterns[static_cast<size_t> (patternIndex)];
+    for (auto& st : pat.steps)
+    {
+        if (st.active)
+            st.note = juce::jlimit (0, 127, st.note + semitones);
+    }
+    for (auto& pn : pat.polyNotes)
+    {
+        if (pn.active)
+            pn.note = juce::jlimit (0, 127, pn.note + semitones);
+    }
+    editVersion.fetch_add (1, std::memory_order_release);
+    return true;
+}
+
+bool StepSequencer::copyBar (int laneIndex, int patternIndex, int srcBar, int dstBar)
+{
+    constexpr int stepsPerBar = 16;
+    const int maxBars = maxSteps / stepsPerBar; // 4
+    if (laneIndex < 0 || laneIndex >= maxLanes || patternIndex < 0 || patternIndex >= maxPatterns
+        || srcBar < 0 || srcBar >= maxBars || dstBar < 0 || dstBar >= maxBars)
+        return false;
+
+    const juce::ScopedLock sl (lock);
+    auto& pat = live.lanes[static_cast<size_t> (laneIndex)]
+                    .patterns[static_cast<size_t> (patternIndex)];
+
+    const int srcStart = srcBar * stepsPerBar;
+    const int dstStart = dstBar * stepsPerBar;
+    const int shift = dstStart - srcStart;
+
+    // Snapshot the source bar first so a self-copy (srcBar == dstBar) and a
+    // copy onto a bar that overlaps the source cannot destroy it mid-copy.
+    std::array<Step, stepsPerBar> srcSteps {};
+    for (int i = 0; i < stepsPerBar; ++i)
+        srcSteps[static_cast<size_t> (i)] = pat.steps[static_cast<size_t> (srcStart + i)];
+
+    std::array<PolyNote, maxPolyNotesPerPattern> srcPolyNotes {};
+    int numSrcPolyNotes = 0;
+    for (const auto& pn : pat.polyNotes)
+    {
+        if (pn.active && pn.step >= srcStart && pn.step < srcStart + stepsPerBar)
+            srcPolyNotes[static_cast<size_t> (numSrcPolyNotes++)] = pn;
+    }
+
+    if ((dstBar + 1) * stepsPerBar > pat.lengthSteps)
+        pat.lengthSteps = juce::jmin (maxSteps, (dstBar + 1) * stepsPerBar);
+
+    for (int i = 0; i < stepsPerBar; ++i)
+        pat.steps[static_cast<size_t> (dstStart + i)] = srcSteps[static_cast<size_t> (i)];
+
+    // Replace the destination bar's poly notes with the shifted source ones.
+    for (auto& pn : pat.polyNotes)
+    {
+        if (pn.active && pn.step >= dstStart && pn.step < dstStart + stepsPerBar)
+            pn = {};
+    }
+    for (int i = 0; i < numSrcPolyNotes; ++i)
+    {
+        const auto& src = srcPolyNotes[static_cast<size_t> (i)];
+        const int newStep = juce::jlimit (0, maxSteps - 1, src.step + shift);
+        for (auto& pn : pat.polyNotes)
+        {
+            if (! pn.active)
+            {
+                pn = src;
+                pn.step = newStep;
+                pn.lengthSteps = juce::jlimit (1, maxSteps, src.lengthSteps);
+                pn.velocity = juce::jlimit (1, 127, src.velocity);
+                pn.note = juce::jlimit (0, 127, src.note);
+                break;
+            }
+        }
+    }
+
+    editVersion.fetch_add (1, std::memory_order_release);
+    return true;
+}
+
 bool StepSequencer::togglePolyNote (int laneIndex, int patternIndex, int stepIndex,
                                     int note, int lengthSteps, int velocity)
 {

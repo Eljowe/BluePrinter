@@ -228,6 +228,181 @@ BP_TEST (StepSequencer_polyphonicChordsAndLiveMidiCapture)
     BP_CHECK_EQ (d4Len, 1);
 }
 
+BP_TEST (StepSequencer_transposePatternShiftsActiveNotesAndClamps)
+{
+    StepSequencer seq;
+    seq.setLaneConfig (0, "Keys", StepSequencer::LaneMode::Melodic,
+                       StepSequencer::TargetKind::Chain, "chain0", 1, 60);
+
+    const auto makeStep = [] (bool active, int note)
+    {
+        StepSequencer::Step st;
+        st.active = active;
+        st.note = note;
+        st.velocity = 100;
+        st.accent = false;
+        st.gateFraction = 0.5f;
+        return st;
+    };
+
+    seq.setStep (0, 0, 0, makeStep (true, 60));   // active -> transposes
+    seq.setStep (0, 0, 1, makeStep (false, 62));  // inactive -> untouched
+    seq.setStep (0, 0, 2, makeStep (true, 120));  // clamps at 127 on +12
+    seq.setStep (0, 0, 3, makeStep (true, 5));    // clamps at 0 on -12
+    // Pattern A (index 1) must not be affected by transposing pattern 0.
+    seq.setStep (0, 1, 0, makeStep (true, 60));
+    BP_CHECK (seq.setPolyNote (0, 0, 4, 64, 2, 100));
+    BP_CHECK (seq.setPolyNote (0, 0, 5, 126, 1, 90));
+
+    BP_CHECK (seq.transposePattern (0, 0, 12));
+    auto lane = seq.getLaneCopy (0);
+    const auto& pat = lane.patterns[0];
+    BP_CHECK_EQ (pat.steps[0].note, 72);
+    BP_CHECK_EQ (pat.steps[1].note, 62); // inactive step unchanged
+    BP_CHECK_EQ (pat.steps[2].note, 127); // clamped high
+    BP_CHECK_EQ (pat.steps[3].note, 17); // 5 + 12
+    BP_CHECK_EQ (lane.patterns[1].steps[0].note, 60); // other pattern untouched
+
+    bool found64to76 = false;
+    bool found126to127 = false;
+    for (const auto& pn : pat.polyNotes)
+    {
+        if (! pn.active) continue;
+        if (pn.step == 4 && pn.note == 76 && pn.lengthSteps == 2)
+            found64to76 = true;
+        if (pn.step == 5 && pn.note == 127)
+            found126to127 = true;
+    }
+    BP_CHECK (found64to76);
+    BP_CHECK (found126to127);
+
+    // A fresh low active step exercises the low clamp on the way back down.
+    seq.setStep (0, 0, 6, makeStep (true, 5));
+    BP_CHECK (seq.transposePattern (0, 0, -12));
+    lane = seq.getLaneCopy (0);
+    BP_CHECK_EQ (lane.patterns[0].steps[0].note, 60);
+    BP_CHECK_EQ (lane.patterns[0].steps[3].note, 5); // 17 - 12
+    BP_CHECK_EQ (lane.patterns[0].steps[6].note, 0); // clamped low (5 - 12)
+
+    bool found76to64 = false;
+    for (const auto& pn : lane.patterns[0].polyNotes)
+        if (pn.active && pn.step == 4 && pn.note == 64)
+            found76to64 = true;
+    BP_CHECK (found76to64);
+
+    // Out-of-range lane/pattern are rejected.
+    BP_CHECK (! seq.transposePattern (-1, 0, 1));
+    BP_CHECK (! seq.transposePattern (0, StepSequencer::maxPatterns, 1));
+    BP_CHECK (! seq.transposePattern (StepSequencer::maxLanes, 0, 1));
+}
+
+BP_TEST (StepSequencer_copyBarCopiesStepsAndPolyNotesAndExpandsLength)
+{
+    StepSequencer seq;
+    seq.setLaneConfig (0, "Keys", StepSequencer::LaneMode::Melodic,
+                       StepSequencer::TargetKind::Chain, "chain0", 1, 60);
+
+    const auto makeStep = [] (bool active, int note)
+    {
+        StepSequencer::Step st;
+        st.active = active;
+        st.note = note;
+        st.velocity = 100;
+        st.accent = false;
+        st.gateFraction = 0.5f;
+        return st;
+    };
+
+    // Source bar 0 (steps 0..15) and a pre-filled destination bar 1 (16..31)
+    // that the copy must replace, plus a bar-2 note that must survive.
+    seq.setStep (0, 0, 0, makeStep (true, 60));
+    seq.setStep (0, 0, 2, makeStep (true, 62));
+    seq.setStep (0, 0, 16, makeStep (true, 70));
+    seq.setStep (0, 0, 17, makeStep (true, 71));
+    BP_CHECK (seq.setPolyNote (0, 0, 0, 60, 2, 100));
+    BP_CHECK (seq.setPolyNote (0, 0, 4, 64, 4, 95));
+    BP_CHECK (seq.setPolyNote (0, 0, 16, 70, 1, 100));
+    BP_CHECK (seq.setPolyNote (0, 0, 20, 72, 1, 100));
+    BP_CHECK (seq.setPolyNote (0, 0, 32, 67, 3, 100));
+
+    BP_CHECK_EQ (seq.getLaneCopy (0).patterns[0].lengthSteps, 16);
+    BP_CHECK (seq.copyBar (0, 0, 0, 1));
+
+    auto lane = seq.getLaneCopy (0);
+    const auto& pat = lane.patterns[0];
+    // Destination beyond the old length expands the pattern to 2 bars.
+    BP_CHECK_EQ (pat.lengthSteps, 32);
+    // Steps: source copied over the destination (including its rests).
+    BP_CHECK (pat.steps[16].active);
+    BP_CHECK_EQ (pat.steps[16].note, 60);
+    BP_CHECK (! pat.steps[17].active); // was active 71 before the copy
+    BP_CHECK (pat.steps[18].active);
+    BP_CHECK_EQ (pat.steps[18].note, 62);
+    // Source bar itself is unchanged.
+    BP_CHECK (pat.steps[0].active);
+    BP_CHECK_EQ (pat.steps[0].note, 60);
+
+    int activePolyInBar1 = 0;
+    bool foundShifted60 = false;
+    bool foundShifted64 = false;
+    bool foundStale70 = false;
+    bool foundStale72 = false;
+    bool foundBar2Note = false;
+    for (const auto& pn : pat.polyNotes)
+    {
+        if (! pn.active) continue;
+        if (pn.step >= 16 && pn.step < 32)
+        {
+            ++activePolyInBar1;
+            if (pn.step == 16 && pn.note == 60 && pn.lengthSteps == 2)
+                foundShifted60 = true;
+            if (pn.step == 20 && pn.note == 64 && pn.lengthSteps == 4)
+                foundShifted64 = true;
+            if (pn.note == 70 || pn.note == 72)
+            {
+                if (pn.note == 70) foundStale70 = true;
+                else foundStale72 = true;
+            }
+        }
+        if (pn.step == 32 && pn.note == 67 && pn.lengthSteps == 3)
+            foundBar2Note = true;
+    }
+    BP_CHECK_EQ (activePolyInBar1, 2);
+    BP_CHECK (foundShifted60);
+    BP_CHECK (foundShifted64);
+    BP_CHECK (! foundStale70);
+    BP_CHECK (! foundStale72);
+    BP_CHECK (foundBar2Note); // other bars untouched
+
+    // Copying bar 1 -> bar 3 expands to the full 4 bars (maxSteps).
+    BP_CHECK (seq.copyBar (0, 0, 1, 3));
+    lane = seq.getLaneCopy (0);
+    BP_CHECK_EQ (lane.patterns[0].lengthSteps, StepSequencer::maxSteps);
+    BP_CHECK (lane.patterns[0].steps[48].active);
+    BP_CHECK_EQ (lane.patterns[0].steps[48].note, 60);
+    bool foundBar3Poly = false;
+    for (const auto& pn : lane.patterns[0].polyNotes)
+        if (pn.active && pn.step == 48 && pn.note == 60)
+            foundBar3Poly = true;
+    BP_CHECK (foundBar3Poly);
+
+    // Self-copy is a no-op in effect (source snapshot survives the replace).
+    BP_CHECK (seq.copyBar (0, 0, 1, 1));
+    lane = seq.getLaneCopy (0);
+    BP_CHECK_EQ (lane.patterns[0].steps[16].note, 60);
+    int activePolyAfterSelfCopy = 0;
+    for (const auto& pn : lane.patterns[0].polyNotes)
+        if (pn.active && pn.step >= 16 && pn.step < 32)
+            ++activePolyAfterSelfCopy;
+    BP_CHECK_EQ (activePolyAfterSelfCopy, 2);
+
+    // Out-of-range lane/pattern/bar are rejected.
+    BP_CHECK (! seq.copyBar (-1, 0, 0, 1));
+    BP_CHECK (! seq.copyBar (0, StepSequencer::maxPatterns, 0, 1));
+    BP_CHECK (! seq.copyBar (0, 0, -1, 1));
+    BP_CHECK (! seq.copyBar (0, 0, 0, StepSequencer::maxSteps / 16));
+}
+
 BP_TEST (JamSetStore_richMetadataRoundTripAndBackwardCompat)
 {
     // Bug 1 regression: the default-constructed store must always resolve to

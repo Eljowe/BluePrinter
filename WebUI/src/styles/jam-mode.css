@@ -92,6 +92,20 @@
   background: var(--accent-strong);
 }
 
+/* Jam topbar Key/Scale picker — shares rollRootPc/rollScaleId state with
+   the Piano Roll (and thus the Jam Sets key label), so it updates there
+   immediately (and vice versa). */
+.jam-topbar-keyscale {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex: 0 0 auto;
+}
+
+.jam-topbar-keyscale .jam-roll-label {
+  margin-left: 0;
+}
+
 .jam-body {
   display: flex;
   flex-direction: column;
@@ -607,6 +621,15 @@
 .jam-roll-cell:disabled {
   opacity: 0.25;
   cursor: default;
+}
+
+/* Scale Lock: out-of-scale cells reject click/drag note creation. */
+.jam-roll-cell.is-scale-locked {
+  cursor: not-allowed;
+}
+
+.jam-roll-cell.is-scale-locked:not(.is-start):not(.is-held):hover:not(:disabled) {
+  background: transparent;
 }
 
 /* Right-click Note / Step Inspector popovers (anchored to the cursor,

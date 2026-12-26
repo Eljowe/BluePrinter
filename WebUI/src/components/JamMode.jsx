@@ -397,6 +397,32 @@ export function JamMode({
             </button>
           </div>
 
+          <div className="jam-topbar-keyscale" title="Key / Scale — shared with the Piano Roll and Jam Sets">
+            <span className="jam-roll-label">Key</span>
+            <select
+              className="jam-roll-select jam-topbar-key-select"
+              value={rollRootPc}
+              onChange={(e) => setRollRootPc(Number(e.target.value))}
+              aria-label="Jam key root"
+              title="Key (shared with Piano Roll)"
+            >
+              {NOTE_NAMES.map((name, pc) => (
+                <option key={name} value={pc}>{name}</option>
+              ))}
+            </select>
+            <select
+              className="jam-roll-select jam-roll-scale-select jam-topbar-scale-select"
+              value={rollScaleId}
+              onChange={(e) => setRollScaleId(e.target.value)}
+              aria-label="Jam scale"
+              title="Scale (shared with Piano Roll)"
+            >
+              {ROLL_SCALES.map((sc) => (
+                <option key={sc.id} value={sc.id}>{sc.label}</option>
+              ))}
+            </select>
+          </div>
+
           <div className="jam-beat-leds" aria-hidden="true" title="Current beat">
             {[0, 1, 2, 3].map((b) => (
               <span
@@ -948,6 +974,7 @@ export function JamMode({
                       pattern={pat}
                       polyNotes={polyNotes}
                       stepPage={stepPage}
+                      setStepPage={setStepPage}
                       activePattern={activePattern}
                       running={running}
                       currentStep={currentStep}

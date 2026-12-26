@@ -42,6 +42,7 @@ export function JamPianoRoll({
   pattern: pat,
   polyNotes,
   stepPage,
+  setStepPage,
   activePattern,
   running,
   currentStep,
@@ -63,6 +64,9 @@ export function JamPianoRoll({
   // anchored to the note's identity so edits read the live (backend-echoed)
   // velocity/length from polyNotes, falling back to the open-time snapshot.
   const [inspector, setInspector] = useState(null);
+  // Scale Lock: while on (and a scale is selected), out-of-scale rows reject
+  // click/drag note creation so no accidental out-of-key notes land.
+  const [scaleLock, setScaleLock] = useState(false);
   const rollRef = useRef(null);
   const popRef = useRef(null);
   const liveInspectorNote = inspector
@@ -74,6 +78,10 @@ export function JamPianoRoll({
     if (!def || def.intervals.length === 0) return null;
     return new Set(def.intervals.map((iv) => (rollRootPc + iv) % 12));
   }, [rollRootPc, rollScaleId]);
+
+  // Chromatic/"off" (no scale set) has nothing to lock to.
+  const isScaleLocked = scaleLock && Boolean(rollScaleSet);
+  const copyDstBar = (stepPage + 1) % 4;
 
   // Close the inspector once its note is gone (deleted elsewhere).
   useEffect(() => {
@@ -184,6 +192,52 @@ export function JamPianoRoll({
           ))}
           <button
             type="button"
+            className={`stage-mini-btn ${isScaleLocked ? "is-learning" : ""}`}
+            disabled={!rollScaleSet}
+            aria-pressed={isScaleLocked}
+            onClick={() => setScaleLock((v) => !v)}
+            title={rollScaleSet
+              ? (isScaleLocked
+                ? "Scale Lock on — out-of-scale rows reject new notes (click to unlock)"
+                : "Scale Lock — block notes outside the selected scale")
+              : "Scale Lock needs a scale (currently Chromatic/Off)"}
+          >
+            {isScaleLocked ? "🔒 Key" : "Lock"}
+          </button>
+          <button
+            type="button"
+            className="stage-mini-btn"
+            onClick={() => {
+              emit(FRONTEND_EVENTS.jamCopyBar, {
+                lane: laneIdx,
+                pattern: activePattern,
+                srcBar: stepPage,
+                dstBar: copyDstBar,
+              });
+              setStepPage?.(copyDstBar);
+            }}
+            title={`Copy Bar ${stepPage + 1} to Bar ${copyDstBar + 1} and switch to it`}
+          >
+            {`Copy → B${copyDstBar + 1}`}
+          </button>
+          <span className="jam-roll-label">Transpose</span>
+          {[-12, -1, 1, 12].map((semitones) => (
+            <button
+              key={semitones}
+              type="button"
+              className="stage-mini-btn"
+              onClick={() => emit(FRONTEND_EVENTS.jamTransposePattern, {
+                lane: laneIdx,
+                pattern: activePattern,
+                semitones,
+              })}
+              title={`Transpose pattern ${semitones > 0 ? "+" : ""}${semitones} semitones`}
+            >
+              {semitones > 0 ? `+${semitones}` : `−${Math.abs(semitones)}`}
+            </button>
+          ))}
+          <button
+            type="button"
             className={`stage-mini-btn ${isRecArmed ? "is-danger is-confirm" : ""}`}
             onClick={() => emit(FRONTEND_EVENTS.jamSetRecordLane, {
               lane: isRecArmed ? -1 : laneIdx,
@@ -282,7 +336,7 @@ export function JamPianoRoll({
                       type="button"
                       disabled={!inRange}
                       style={(showStart || showHeld) ? { "--note-vel": velFrac.toFixed(3) } : undefined}
-                      className={`jam-roll-cell ${showStart ? "is-start" : ""} ${showHeld ? "is-held" : ""} ${isEnd ? "is-end" : ""} ${isPlayhead ? "is-head" : ""} ${colIdx % 4 === 0 ? "is-beat" : ""}`}
+                      className={`jam-roll-cell ${showStart ? "is-start" : ""} ${showHeld ? "is-held" : ""} ${isEnd ? "is-end" : ""} ${isPlayhead ? "is-head" : ""} ${colIdx % 4 === 0 ? "is-beat" : ""} ${isScaleLocked && outOfScale ? "is-scale-locked" : ""}`}
                       onContextMenu={(e) => {
                         if (!inRange || !coveringNote) return;
                         e.preventDefault();
@@ -298,6 +352,7 @@ export function JamPianoRoll({
                       }}
                       onPointerDown={(e) => {
                         if (!inRange || e.button !== 0) return;
+                        if (isScaleLocked && outOfScale) return;
                         e.preventDefault();
                         if (coveringNote) {
                           setRollDrag({
@@ -332,7 +387,7 @@ export function JamPianoRoll({
                           ? { ...prev, curLen: nextLen, moved: true }
                           : null));
                       }}
-                      title={`${formatMidiNote(midiNote)}${drumHint ? ` (${drumHint})` : ""} · Step ${stepIdx + 1} — drag right/left to extend or shorten${coveringNote ? " · Right-click for note inspector" : ""}`}
+                      title={`${formatMidiNote(midiNote)}${drumHint ? ` (${drumHint})` : ""} · Step ${stepIdx + 1} — drag right/left to extend or shorten${coveringNote ? " · Right-click for note inspector" : ""}${isScaleLocked && outOfScale ? " · Out of scale (Scale Lock)" : ""}`}
                     />
                   );
                 })}

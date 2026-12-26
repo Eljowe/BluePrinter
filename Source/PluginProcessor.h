@@ -815,6 +815,8 @@ public:
                             int note, int lengthSteps = 1, int velocity = 100);
     void jamSetPolyNote (int laneIndex, int patternIndex, int stepIndex,
                          int note, int lengthSteps, int velocity = 100);
+    void jamTransposePattern (int laneIndex, int patternIndex, int semitones);
+    void jamCopyBar (int laneIndex, int patternIndex, int srcBar, int dstBar);
     void jamSetRecordLane (int laneIndex);
     void jamLoopRecord (int laneIndex);
     void jamLoopPlayToggle (int laneIndex);

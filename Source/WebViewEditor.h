@@ -309,6 +309,8 @@ public:
     static constexpr const char* frontendJamLoadSetEvent           = "frontendJamLoadSet";
     static constexpr const char* frontendJamDeleteSetEvent         = "frontendJamDeleteSet";
     static constexpr const char* frontendJamBounceToLibraryEvent   = "frontendJamBounceToLibrary";
+    static constexpr const char* frontendJamTransposePatternEvent  = "frontendJamTransposePattern";
+    static constexpr const char* frontendJamCopyBarEvent           = "frontendJamCopyBar";
 
     static constexpr const char* backendVst3ChainEvent        = "backendVst3Chain";
     static constexpr const char* backendVst3ScanProgressEvent = "backendVst3ScanProgress";

@@ -290,6 +290,8 @@ export const FRONTEND_EVENTS = {
   jamRemoveLane: "frontendJamRemoveLane",
   jamTogglePolyNote: "frontendJamTogglePolyNote",
   jamSetPolyNote: "frontendJamSetPolyNote",
+  jamTransposePattern: "frontendJamTransposePattern", // { lane, pattern, semitones }
+  jamCopyBar: "frontendJamCopyBar", // { lane, pattern, srcBar, dstBar }
   jamSetRecordLane: "frontendJamSetRecordLane",
   jamLoopRecord: "frontendJamLoopRecord",
   jamLoopPlayToggle: "frontendJamLoopPlayToggle",

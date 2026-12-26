@@ -128,6 +128,14 @@ public:
     bool setPolyNote (int laneIndex, int patternIndex, int stepIndex,
                       int note, int lengthSteps, int velocity = 100);
     void clearPattern (int laneIndex, int patternIndex);
+    // Shift every active step/poly note in the pattern by `semitones`,
+    // clamped to [0, 127]. Returns false for an out-of-range lane/pattern.
+    bool transposePattern (int laneIndex, int patternIndex, int semitones);
+    // Copy all 16 steps and every poly note starting in `srcBar` into
+    // `dstBar` (0..3), replacing dstBar's contents and expanding the
+    // pattern length when dstBar lies beyond it. Returns false for an
+    // out-of-range lane/pattern/bar.
+    bool copyBar (int laneIndex, int patternIndex, int srcBar, int dstBar);
 
     // Live MIDI keyboard overdub recording (0077). -1 = disarmed.
     void setRecordArmedLane (int laneIndex);

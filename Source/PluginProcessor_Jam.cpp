@@ -218,6 +218,18 @@ void BluePrinterAudioProcessor::jamSetPolyNote (int laneIndex, int patternIndex,
         listeners.call ([](Listener& l) { l.jamStateChanged(); });
 }
 
+void BluePrinterAudioProcessor::jamTransposePattern (int laneIndex, int patternIndex, int semitones)
+{
+    stepSequencer.transposePattern (laneIndex, patternIndex, semitones);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamCopyBar (int laneIndex, int patternIndex, int srcBar, int dstBar)
+{
+    stepSequencer.copyBar (laneIndex, patternIndex, srcBar, dstBar);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
 void BluePrinterAudioProcessor::jamSetRecordLane (int laneIndex)
 {
     stepSequencer.setRecordArmedLane (laneIndex);

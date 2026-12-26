@@ -972,6 +972,23 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                     obj->hasProperty ("lengthSteps") ? static_cast<int> (obj->getProperty ("lengthSteps")) : 1,
                     obj->hasProperty ("velocity") ? static_cast<int> (obj->getProperty ("velocity")) : 100);
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamTransposePatternEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamTransposePattern (
+                    static_cast<int> (obj->getProperty ("lane")),
+                    static_cast<int> (obj->getProperty ("pattern")),
+                    static_cast<int> (obj->getProperty ("semitones")));
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamCopyBarEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamCopyBar (
+                    static_cast<int> (obj->getProperty ("lane")),
+                    static_cast<int> (obj->getProperty ("pattern")),
+                    static_cast<int> (obj->getProperty ("srcBar")),
+                    static_cast<int> (obj->getProperty ("dstBar")));
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendJamSetRecordLaneEvent, [&processor](juce::var data)
         {
             if (auto* obj = data.getDynamicObject())
