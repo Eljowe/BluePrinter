@@ -1,9 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { emit, FRONTEND_EVENTS } from "../bridge";
 import { LevelMeter } from "./LevelMeter";
 import { Tuner } from "./Tuner";
 import { IconMoon, IconSun } from "./icons";
-import { JamPianoRoll } from "./JamPianoRoll";
+import { JamPianoRoll, clampJamPopoverPosition } from "./JamPianoRoll";
 import { JamSetsDrawer } from "./JamSetsDrawer";
 import { JamSoundFinder } from "./JamSoundFinder";
 import { NOTE_NAMES, ROLL_SCALES, formatMidiNote } from "./jamConstants";
@@ -114,6 +114,11 @@ export function JamMode({
   // Active drag state for drawing or extending/shortening a note in the Piano Roll:
   // { lane, pattern, note, startStep, curLen, mode: "draw" | "resize", moved: boolean }
   const [rollDrag, setRollDrag] = useState(null);
+  // Right-click Step Inspector: { lane, pattern, step, x, y } — the step is
+  // auto-activated on open; edits go through jamSetStep (see emitStepInspector).
+  const [stepInspector, setStepInspector] = useState(null);
+  const shellRef = useRef(null);
+  const stepPopRef = useRef(null);
 
   useEffect(() => {
     if (!rollDrag) return undefined;
@@ -135,7 +140,7 @@ export function JamMode({
             step: rollDrag.startStep,
             note: rollDrag.note,
             lengthSteps: rollDrag.curLen,
-            velocity: 105,
+            velocity: rollDrag.velocity ?? 105,
           });
         }
       } else {
@@ -223,7 +228,8 @@ export function JamMode({
     const onKey = (e) => {
       if (e.defaultPrevented) return;
       if (e.key === "Escape") {
-        if (learnAction) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
+        if (stepInspector) setStepInspector(null);
+        else if (learnAction) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
         else if (tunerOpen) onCloseTuner?.();
         else if (pianoRollLane !== null) setPianoRollLane(null);
         else if (soundFinderLane !== null) setSoundFinderLane(null);
@@ -246,7 +252,23 @@ export function JamMode({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [running, learnAction, tunerOpen, pianoRollLane, soundFinderLane, showSets, onToggleTuner, onCloseTuner]);
+  }, [running, learnAction, tunerOpen, pianoRollLane, soundFinderLane, showSets, stepInspector, onToggleTuner, onCloseTuner]);
+
+  // Close the Step Inspector on an outside pointerdown / right-click
+  // elsewhere (capture phase, so a right-click on another step closes this
+  // one before that cell's handler opens the new inspector).
+  useEffect(() => {
+    if (!stepInspector) return undefined;
+    const onPointerDown = (e) => {
+      if (!stepPopRef.current?.contains(e.target)) setStepInspector(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("contextmenu", onPointerDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("contextmenu", onPointerDown, true);
+    };
+  }, [stepInspector]);
 
   const updateLane = (laneIdx, lane, patch) => {
     emit(FRONTEND_EVENTS.jamSetLaneConfig, {
@@ -274,8 +296,41 @@ export function JamMode({
     : rollRootName;
   const pageStart = stepPage * 16;
 
+  // Live Step Inspector values, read from the backend-echoed lane/pattern.
+  const stepInspLane = stepInspector ? seqLanes[stepInspector.lane] : null;
+  const stepInspPat = stepInspLane && stepInspector
+    ? (stepInspLane.patterns?.[stepInspector.pattern] ?? null)
+    : null;
+  const stepInspStep = stepInspector
+    ? (stepInspPat?.steps?.[stepInspector.step] ?? null)
+    : null;
+  const stepInspNote = stepInspStep?.note ?? stepInspLane?.defaultNote ?? 36;
+  const stepInspVelocity = Math.max(1, Math.min(127,
+    Math.round(Number(stepInspStep?.velocity) || 100)));
+  const stepInspAccent = Boolean(stepInspStep?.accent);
+  const stepInspGate = Number(stepInspStep?.gate) || 0.5;
+  const stepInspActive = Boolean(stepInspStep?.active);
+  // What playback (and Audition) actually sounds: drum lanes use the lane note.
+  const stepInspSoundingNote = stepInspLane?.mode === "melodic"
+    ? stepInspNote
+    : (stepInspLane?.defaultNote ?? stepInspNote);
+
+  const emitStepInspector = (patch = {}) => {
+    if (!stepInspector || !stepInspLane) return;
+    emit(FRONTEND_EVENTS.jamSetStep, {
+      lane: stepInspector.lane,
+      pattern: stepInspector.pattern,
+      step: stepInspector.step,
+      active: patch.active ?? stepInspActive,
+      note: stepInspNote,
+      velocity: patch.velocity ?? stepInspVelocity,
+      accent: patch.accent ?? stepInspAccent,
+      gate: patch.gate ?? stepInspGate,
+    });
+  };
+
   return (
-    <main className="app daw-shell jam-shell">
+    <main className="app daw-shell jam-shell" ref={shellRef}>
       <header className="daw-topbar jam-topbar">
         <div className="daw-topbar-left">
           <div className="app-brand">
@@ -821,19 +876,30 @@ export function JamMode({
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 if (!inRange) return;
-                                const nextNote = ((Number(st.note ?? lane.defaultNote) + 2) % 24) + 36;
-                                emit(FRONTEND_EVENTS.jamSetStep, {
+                                // Open the Step Inspector, auto-activating the
+                                // step (preserving its stored settings) if off.
+                                if (!st.active) {
+                                  emit(FRONTEND_EVENTS.jamSetStep, {
+                                    lane: laneIdx,
+                                    pattern: activePattern,
+                                    step: stepIdx,
+                                    active: true,
+                                    note: st.note ?? lane.defaultNote,
+                                    velocity: st.velocity ?? 100,
+                                    accent: Boolean(st.accent),
+                                    gate: st.gate ?? 0.5,
+                                  });
+                                }
+                                const pos = clampJamPopoverPosition(e.clientX, e.clientY, shellRef.current, 240, 256);
+                                setStepInspector({
                                   lane: laneIdx,
                                   pattern: activePattern,
                                   step: stepIdx,
-                                  active: true,
-                                  note: nextNote,
-                                  velocity: st.velocity ?? 100,
-                                  accent: !st.accent,
-                                  gate: st.gate ?? 0.5,
+                                  x: pos.x,
+                                  y: pos.y,
                                 });
                               }}
-                              title={`Step ${stepIdx + 1}${polyHere.length > 0 ? ` · ${polyHere.map((n) => formatMidiNote(n.note)).join("+")}` : (st.active ? ` · ${formatMidiNote(st.note)}` : "")}`}
+                              title={`Step ${stepIdx + 1}${polyHere.length > 0 ? ` · ${polyHere.map((n) => formatMidiNote(n.note)).join("+")}` : (st.active ? ` · ${formatMidiNote(st.note)}` : "")} · Right-click for Step Inspector`}
                             >
                               {polyHere.length > 1
                                 ? `${polyHere.length}♪`
@@ -981,6 +1047,118 @@ export function JamMode({
           </div>
         </section>
       </div>
+
+      {stepInspector && stepInspLane ? (
+        <div
+          ref={stepPopRef}
+          className="jam-popover jam-step-popover"
+          role="dialog"
+          aria-label={`Step inspector step ${stepInspector.step + 1}`}
+          style={{ left: stepInspector.x, top: stepInspector.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="jam-pop-head">
+            <span className="jam-pop-title">
+              {`Step ${stepInspector.step + 1} · ${formatMidiNote(stepInspSoundingNote)}`}
+            </span>
+            <button
+              type="button"
+              className="stage-mini-btn jam-pop-close"
+              onClick={() => setStepInspector(null)}
+              aria-label="Close step inspector"
+              title="Close (Esc)"
+            >
+              ×
+            </button>
+          </div>
+
+          <div className="jam-pop-row">
+            <span className="jam-pop-label" id="jam-step-vel-label">Velocity</span>
+            <input
+              type="range"
+              className="jam-pop-slider"
+              min={1}
+              max={127}
+              value={stepInspVelocity}
+              onChange={(e) => emitStepInspector({ velocity: Number(e.target.value) })}
+              aria-labelledby="jam-step-vel-label"
+              aria-valuetext={`${stepInspVelocity} of 127`}
+            />
+            <span className="jam-pop-value">{stepInspVelocity}</span>
+          </div>
+
+          <div className="jam-pop-row">
+            <span className="jam-pop-label" id="jam-step-accent-label">Accent</span>
+            <button
+              type="button"
+              className={`stage-mini-btn ${stepInspAccent ? "is-learning" : ""}`}
+              aria-pressed={stepInspAccent}
+              aria-labelledby="jam-step-accent-label"
+              onClick={() => emitStepInspector({ accent: !stepInspAccent })}
+              title="Accent boosts this step to velocity 127"
+            >
+              {stepInspAccent ? "Accent On" : "Accent Off"}
+            </button>
+          </div>
+
+          <div className="jam-pop-row jam-pop-row--stack">
+            <span className="jam-pop-label" id="jam-step-gate-label">Gate / Sustain</span>
+            <div className="jam-pop-chips" role="group" aria-labelledby="jam-step-gate-label">
+              {[
+                { label: "25%", value: 0.25 },
+                { label: "50%", value: 0.5 },
+                { label: "75%", value: 0.75 },
+                { label: "95%", value: 0.95 },
+                { label: "100% Tie", value: 1 },
+              ].map((chip) => {
+                const chipActive = chip.value === 1
+                  ? stepInspGate >= 0.95
+                  : Math.abs(stepInspGate - chip.value) < 0.01;
+                return (
+                  <button
+                    key={chip.label}
+                    type="button"
+                    className={`stage-mini-btn ${chipActive ? "is-learning" : ""}`}
+                    aria-pressed={chipActive}
+                    onClick={() => emitStepInspector({ gate: chip.value })}
+                    title={chip.value === 1
+                      ? "Tie for the full step (backend caps gate at 95%)"
+                      : `Gate ${chip.label} of one step`}
+                  >
+                    {chip.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="jam-pop-actions">
+            <button
+              type="button"
+              className="stage-mini-btn"
+              onClick={() => emit(FRONTEND_EVENTS.jamPreviewNote, {
+                lane: stepInspector.lane,
+                note: stepInspSoundingNote,
+                velocity: stepInspAccent ? 127 : stepInspVelocity,
+              })}
+              title={`Audition ${formatMidiNote(stepInspSoundingNote)}${stepInspAccent ? " at accented velocity 127" : ` at velocity ${stepInspVelocity}`}`}
+            >
+              ▶ Audition
+            </button>
+            <button
+              type="button"
+              className="stage-mini-btn is-danger"
+              onClick={() => {
+                emitStepInspector({ active: false });
+                setStepInspector(null);
+              }}
+              title="Deactivate this step (settings are kept)"
+            >
+              Clear Step
+            </button>
+          </div>
+        </div>
+      ) : null}
     </main>
   );
 }

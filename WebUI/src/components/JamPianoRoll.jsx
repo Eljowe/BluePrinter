@@ -1,6 +1,40 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { emit, FRONTEND_EVENTS } from "../bridge";
 import { GM_DRUM_HINTS, NOTE_NAMES, ROLL_SCALES, formatMidiNote } from "./jamConstants";
+
+const NOTE_POPOVER_W = 248;
+const NOTE_POPOVER_H = 248;
+
+function clampPopoverValue(value, lo, hi) {
+  return Math.max(lo, Math.min(value, Math.max(lo, hi)));
+}
+
+// Convert a cursor position to layout coordinates inside `container`
+// (undoing the UiScale transform via the rect/offsetWidth ratio) and clamp
+// the popover inside both the container and the visible viewport, flipping
+// to the left/above the cursor when it would overflow. Shared with the
+// Step Inspector in JamMode.jsx.
+export function clampJamPopoverPosition(clientX, clientY, container, width, height) {
+  if (!container) return { x: 12, y: 12 };
+  const rect = container.getBoundingClientRect();
+  const scale = (rect.width / container.offsetWidth) || 1;
+  const localX = (clientX - rect.left) / scale;
+  const localY = (clientY - rect.top) / scale;
+  const visLeft = -rect.left / scale;
+  const visTop = -rect.top / scale;
+  const visRight = visLeft + (window.innerWidth || rect.width) / scale;
+  const visBottom = visTop + (window.innerHeight || rect.height) / scale;
+  const boundRight = Math.min(visRight, container.offsetWidth);
+  const boundBottom = Math.min(visBottom, container.offsetHeight);
+  let x = localX + 12;
+  if (x + width > boundRight - 8) x = localX - width - 12;
+  let y = localY + 12;
+  if (y + height > boundBottom - 8) y = localY - height - 12;
+  return {
+    x: Math.round(clampPopoverValue(x, visLeft + 8, boundRight - width - 8)),
+    y: Math.round(clampPopoverValue(y, visTop + 8, boundBottom - height - 8)),
+  };
+}
 
 export function JamPianoRoll({
   lane,
@@ -25,14 +59,75 @@ export function JamPianoRoll({
   onClose,
 }) {
   const pageStart = stepPage * 16;
+  // Right-click Note Inspector: { note, startStep, velocity, lengthSteps, x, y }
+  // anchored to the note's identity so edits read the live (backend-echoed)
+  // velocity/length from polyNotes, falling back to the open-time snapshot.
+  const [inspector, setInspector] = useState(null);
+  const rollRef = useRef(null);
+  const popRef = useRef(null);
+  const liveInspectorNote = inspector
+    ? polyNotes.find((n) => n.note === inspector.note && n.step === inspector.startStep)
+    : null;
+
   const rollScaleSet = useMemo(() => {
     const def = ROLL_SCALES.find((s) => s.id === rollScaleId);
     if (!def || def.intervals.length === 0) return null;
     return new Set(def.intervals.map((iv) => (rollRootPc + iv) % 12));
   }, [rollRootPc, rollScaleId]);
 
+  // Close the inspector once its note is gone (deleted elsewhere).
+  useEffect(() => {
+    if (inspector && !liveInspectorNote) setInspector(null);
+  }, [inspector, liveInspectorNote]);
+
+  // Close on Escape (capture phase, ahead of JamMode's own Escape chain so
+  // it closes the popover instead of the whole roll), outside pointerdown,
+  // or a right-click elsewhere. Right-clicks on another note close here
+  // (capture) and then reopen on that note from the cell handler.
+  useEffect(() => {
+    if (!inspector) return undefined;
+    const onPointerDown = (e) => {
+      if (!popRef.current?.contains(e.target)) setInspector(null);
+    };
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      setInspector(null);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    document.addEventListener("contextmenu", onPointerDown, true);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown, true);
+      document.removeEventListener("contextmenu", onPointerDown, true);
+      window.removeEventListener("keydown", onKeyDown, true);
+    };
+  }, [inspector]);
+
+  const patLen = pat.lengthSteps || 16;
+  const inspectorMaxLen = inspector ? Math.max(1, patLen - inspector.startStep) : 1;
+  const inspectorVelocity = inspector
+    ? Math.max(1, Math.min(127, Math.round(Number(liveInspectorNote?.velocity ?? inspector.velocity) || 100)))
+    : 100;
+  const inspectorLength = inspector
+    ? Math.max(1, Math.min(inspectorMaxLen, Math.round(Number(liveInspectorNote?.lengthSteps ?? inspector.lengthSteps) || 1)))
+    : 1;
+
+  const emitInspectorNote = (patch) => {
+    if (!inspector) return;
+    emit(FRONTEND_EVENTS.jamSetPolyNote, {
+      lane: laneIdx,
+      pattern: activePattern,
+      step: inspector.startStep,
+      note: inspector.note,
+      lengthSteps: patch.lengthSteps ?? inspectorLength,
+      velocity: patch.velocity ?? inspectorVelocity,
+    });
+  };
+
   return (
-    <div className="jam-piano-roll">
+    <div className="jam-piano-roll" ref={rollRef}>
       <div className="jam-sound-finder-head">
         <span className="jam-sound-finder-title">
           Piano Roll · {lane.name} · Bar {stepPage + 1} (drag cells to extend/shorten)
@@ -76,7 +171,7 @@ export function JamPianoRoll({
             +
           </button>
           <span className="jam-roll-label">Len</span>
-          {[1, 2, 4, 8].map((len) => (
+          {[1, 2, 4, 8, 16].map((len) => (
             <button
               key={len}
               type="button"
@@ -135,10 +230,10 @@ export function JamPianoRoll({
                 title={`Audition ${formatMidiNote(midiNote)} (#${midiNote})${drumHint ? ` · ${drumHint}` : ""}`}
               >
                 <span className="jam-roll-key-note">{formatMidiNote(midiNote)}</span>
-                {drumHint ? (
-                  <span className="jam-roll-key-hint">{drumHint}</span>
-                ) : isScaleRoot ? (
+                {isScaleRoot ? (
                   <span className="jam-roll-key-root">ROOT</span>
+                ) : drumHint ? (
+                  <span className="jam-roll-key-hint">{drumHint}</span>
                 ) : inScale ? (
                   <span className="jam-roll-key-dot" aria-hidden="true">·</span>
                 ) : null}
@@ -174,13 +269,33 @@ export function JamPianoRoll({
                         ? coveringNote.step + (coveringNote.lengthSteps || 1) - 1
                         : -1);
                   const isEnd = (showStart || showHeld) && stepIdx === noteEndStep;
+                  // Velocity fraction for the uniform opacity floor + bottom
+                  // velocity strip (CSS --note-vel); drag previews use the
+                  // velocity the commit in JamMode will apply (105).
+                  const cellVelocity = Math.max(1, Math.min(127,
+                    Math.round(Number(coveringNote?.velocity ?? dragOnRow?.velocity ?? 105) || 105)));
+                  const velFrac = cellVelocity / 127;
 
                   return (
                     <button
                       key={colIdx}
                       type="button"
                       disabled={!inRange}
+                      style={(showStart || showHeld) ? { "--note-vel": velFrac.toFixed(3) } : undefined}
                       className={`jam-roll-cell ${showStart ? "is-start" : ""} ${showHeld ? "is-held" : ""} ${isEnd ? "is-end" : ""} ${isPlayhead ? "is-head" : ""} ${colIdx % 4 === 0 ? "is-beat" : ""}`}
+                      onContextMenu={(e) => {
+                        if (!inRange || !coveringNote) return;
+                        e.preventDefault();
+                        const pos = clampJamPopoverPosition(e.clientX, e.clientY, rollRef.current, NOTE_POPOVER_W, NOTE_POPOVER_H);
+                        setInspector({
+                          note: midiNote,
+                          startStep: coveringNote.step,
+                          velocity: coveringNote.velocity ?? 100,
+                          lengthSteps: coveringNote.lengthSteps ?? 1,
+                          x: pos.x,
+                          y: pos.y,
+                        });
+                      }}
                       onPointerDown={(e) => {
                         if (!inRange || e.button !== 0) return;
                         e.preventDefault();
@@ -192,6 +307,7 @@ export function JamPianoRoll({
                             startStep: coveringNote.step,
                             curLen: Math.max(1, stepIdx - coveringNote.step + 1),
                             mode: "resize",
+                            velocity: coveringNote.velocity ?? 105,
                             clickedStart: Boolean(exactNote),
                             moved: !exactNote,
                           });
@@ -216,7 +332,7 @@ export function JamPianoRoll({
                           ? { ...prev, curLen: nextLen, moved: true }
                           : null));
                       }}
-                      title={`${formatMidiNote(midiNote)}${drumHint ? ` (${drumHint})` : ""} · Step ${stepIdx + 1} — drag right/left to extend or shorten`}
+                      title={`${formatMidiNote(midiNote)}${drumHint ? ` (${drumHint})` : ""} · Step ${stepIdx + 1} — drag right/left to extend or shorten${coveringNote ? " · Right-click for note inspector" : ""}`}
                     />
                   );
                 })}
@@ -225,6 +341,131 @@ export function JamPianoRoll({
           );
         })}
       </div>
+
+      {inspector ? (
+        <div
+          ref={popRef}
+          className="jam-popover"
+          role="dialog"
+          aria-label={`Note inspector ${formatMidiNote(inspector.note)} step ${inspector.startStep + 1}`}
+          style={{ left: inspector.x, top: inspector.y }}
+          onContextMenu={(e) => e.preventDefault()}
+        >
+          <div className="jam-pop-head">
+            <span className="jam-pop-title">
+              {formatMidiNote(inspector.note)}
+              {GM_DRUM_HINTS[inspector.note] ? ` · ${GM_DRUM_HINTS[inspector.note]}` : ""}
+              {` · Step ${inspector.startStep + 1}`}
+            </span>
+            <button
+              type="button"
+              className="stage-mini-btn jam-pop-close"
+              onClick={() => setInspector(null)}
+              aria-label="Close note inspector"
+              title="Close (Esc)"
+            >
+              ×
+            </button>
+          </div>
+
+          <div className="jam-pop-row">
+            <span className="jam-pop-label" id="jam-note-vel-label">Velocity</span>
+            <input
+              type="range"
+              className="jam-pop-slider"
+              min={1}
+              max={127}
+              value={inspectorVelocity}
+              onChange={(e) => emitInspectorNote({ velocity: Number(e.target.value) })}
+              aria-labelledby="jam-note-vel-label"
+              aria-valuetext={`${inspectorVelocity} of 127`}
+            />
+            <span className="jam-pop-value">{inspectorVelocity}</span>
+          </div>
+          <div className="jam-pop-chips" role="group" aria-label="Velocity presets">
+            {[{ label: "Soft 55", value: 55 }, { label: "Med 95", value: 95 }, { label: "Hard 127", value: 127 }].map((preset) => (
+              <button
+                key={preset.value}
+                type="button"
+                className={`stage-mini-btn ${inspectorVelocity === preset.value ? "is-learning" : ""}`}
+                onClick={() => emitInspectorNote({ velocity: preset.value })}
+                title={`Set velocity ${preset.value}`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="jam-pop-row">
+            <span className="jam-pop-label" id="jam-note-len-label">Length</span>
+            <button
+              type="button"
+              className="stage-mini-btn"
+              disabled={inspectorLength <= 1}
+              onClick={() => emitInspectorNote({ lengthSteps: Math.max(1, inspectorLength - 1) })}
+              aria-label="Shorten note by one step"
+              title="Shorten by 1 step"
+            >
+              −
+            </button>
+            <span className="jam-pop-value jam-pop-stepvalue">
+              {inspectorLength} step{inspectorLength > 1 ? "s" : ""}
+            </span>
+            <button
+              type="button"
+              className="stage-mini-btn"
+              disabled={inspectorLength >= inspectorMaxLen}
+              onClick={() => emitInspectorNote({ lengthSteps: Math.min(inspectorMaxLen, inspectorLength + 1) })}
+              aria-label="Lengthen note by one step"
+              title="Lengthen by 1 step"
+            >
+              +
+            </button>
+          </div>
+          <div className="jam-pop-chips" role="group" aria-labelledby="jam-note-len-label">
+            {[1, 2, 4, 8, 16].map((len) => (
+              <button
+                key={len}
+                type="button"
+                className={`stage-mini-btn ${inspectorLength === len ? "is-learning" : ""}`}
+                onClick={() => emitInspectorNote({ lengthSteps: Math.min(len, inspectorMaxLen) })}
+                title={`Set length ${Math.min(len, inspectorMaxLen)} step${Math.min(len, inspectorMaxLen) > 1 ? "s" : ""}`}
+              >
+                {len}
+              </button>
+            ))}
+          </div>
+
+          <div className="jam-pop-actions">
+            <button
+              type="button"
+              className="stage-mini-btn"
+              onClick={() => emit(FRONTEND_EVENTS.jamPreviewNote, {
+                lane: laneIdx, note: inspector.note, velocity: inspectorVelocity,
+              })}
+              title={`Audition ${formatMidiNote(inspector.note)} at velocity ${inspectorVelocity}`}
+            >
+              ▶ Audition
+            </button>
+            <button
+              type="button"
+              className="stage-mini-btn is-danger"
+              onClick={() => {
+                emit(FRONTEND_EVENTS.jamTogglePolyNote, {
+                  lane: laneIdx,
+                  pattern: activePattern,
+                  step: inspector.startStep,
+                  note: inspector.note,
+                });
+                setInspector(null);
+              }}
+              title="Delete this note"
+            >
+              Delete
+            </button>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

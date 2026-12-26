@@ -4,6 +4,7 @@
    ============================================================================ */
 
 .jam-shell {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: var(--bg);
@@ -319,6 +320,7 @@
 
 /* Inline Polyphonic 2-Octave Piano Roll (0077) */
 .jam-piano-roll {
+  position: relative;
   border-top: 1px solid var(--line);
   background: var(--bg);
   padding: 8px 10px;
@@ -383,12 +385,29 @@
   background: var(--panel);
 }
 
+/* Scale-root rows read warm/amber — never the cobalt used for active
+   notes, so an empty root row can't be mistaken for a sustained note. */
 .jam-roll-row.is-scale-root {
-  background: var(--accent-dim);
+  background: var(--panel-2);
+  background: color-mix(in srgb, var(--warn) 13%, var(--panel));
 }
 
+/* Out-of-scale rows are only gently darkened (empty row/key surfaces);
+   no opacity on the row, so active notes on these pitches stay at full
+   brightness (their cells carry their own fill). */
 .jam-roll-row.is-out-scale {
-  opacity: 0.45;
+  background: var(--panel-2);
+  background: color-mix(in srgb, var(--panel) 82%, #000 18%);
+}
+
+.jam-roll-row.is-out-scale .jam-roll-key {
+  background: var(--panel-2);
+  background: color-mix(in srgb, var(--panel) 82%, #000 18%);
+}
+
+.jam-roll-row.is-out-scale .jam-roll-key.is-black {
+  background: var(--inset);
+  background: color-mix(in srgb, var(--panel-2) 82%, #000 18%);
 }
 
 .jam-roll-key {
@@ -415,13 +434,22 @@
 }
 
 .jam-roll-key.is-scale-root {
-  border-left: 3px solid var(--accent-strong);
-  color: var(--accent-ink);
+  border-left: 3px solid var(--warn);
+  background: var(--panel-2);
+  background: color-mix(in srgb, var(--warn) 18%, var(--panel));
+  color: var(--warn-ink);
 }
 
 .jam-roll-key:hover {
   background: var(--accent-dim);
   color: var(--accent-ink);
+}
+
+/* Hovering a root key stays warm — no cobalt tint on the root row. */
+.jam-roll-key.is-scale-root:hover {
+  background: var(--panel-2);
+  background: color-mix(in srgb, var(--warn) 28%, var(--panel));
+  color: var(--warn-ink);
 }
 
 .jam-roll-key-note {
@@ -441,7 +469,11 @@
   font-size: 0.48rem;
   font-weight: 700;
   letter-spacing: 0.06em;
-  color: var(--accent-ink);
+  color: var(--warn-ink);
+  border: 1px solid var(--warn);
+  padding: 0 3px;
+  line-height: 1.5;
+  flex-shrink: 0;
 }
 
 .jam-roll-key-dot {
@@ -456,6 +488,7 @@
 }
 
 .jam-roll-cell {
+  position: relative;
   appearance: none;
   height: 20px;
   padding: 0;
@@ -473,20 +506,64 @@
   background: var(--accent-dim);
 }
 
-.jam-roll-cell.is-start {
+/* One sustained note renders as a single continuous bar: the head and
+   every held step share the same rich fill (with a velocity opacity
+   floor, uniform across the whole note), and internal grid borders
+   between consecutive cells of the same note are removed. The start
+   carries a bright 2px attack accent + rounded left corners; the end
+   carries rounded right corners + a resize grip, so back-to-back
+   notes on the same pitch stay clearly separated. */
+.jam-roll-cell.is-start,
+.jam-roll-cell.is-held {
   background: var(--accent-strong);
   border-right-color: var(--accent-strong);
+  opacity: calc(0.55 + 0.45 * var(--note-vel, 0.83));
   cursor: ew-resize;
 }
 
 .jam-roll-cell.is-held {
-  background: var(--accent-border);
-  border-right-color: var(--accent-border);
-  cursor: ew-resize;
+  border-left-color: transparent;
+}
+
+.jam-roll-cell.is-start {
+  border-left: 2px solid var(--on-ink);
+  border-top-left-radius: 3px;
+  border-bottom-left-radius: 3px;
+}
+
+/* Bottom velocity strip: taller for louder notes (height from --note-vel). */
+.jam-roll-cell.is-start::before,
+.jam-roll-cell.is-held::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: calc(1px + 3px * var(--note-vel, 0.83));
+  background: var(--on-ink);
+  opacity: 0.28;
+  pointer-events: none;
 }
 
 .jam-roll-cell.is-end {
-  box-shadow: inset -3px 0 0 var(--line);
+  border-right-color: transparent;
+  border-top-right-radius: 3px;
+  border-bottom-right-radius: 3px;
+}
+
+/* Subtle right resize grip on the last cell of a note. */
+.jam-roll-cell.is-end::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 2px;
+  height: 8px;
+  border-radius: 1px;
+  background: var(--on-ink);
+  opacity: 0.6;
+  pointer-events: none;
 }
 
 .jam-roll-cell.is-head {
@@ -496,6 +573,112 @@
 .jam-roll-cell:disabled {
   opacity: 0.25;
   cursor: default;
+}
+
+/* Right-click Note / Step Inspector popovers (anchored to the cursor,
+   clamped in JS via clampJamPopoverPosition). */
+.jam-popover {
+  position: absolute;
+  z-index: 60;
+  width: 248px;
+  padding: 10px 12px;
+  border: 2px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: var(--shadow-hard-sm, 2px 2px 0 var(--line));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.jam-step-popover {
+  width: 240px;
+}
+
+.jam-pop-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.jam-pop-title {
+  font-family: var(--mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.jam-pop-close {
+  flex-shrink: 0;
+  min-width: 22px;
+  padding: 0 4px;
+}
+
+.jam-pop-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.jam-pop-row--stack {
+  align-items: flex-start;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.jam-pop-label {
+  font-family: var(--mono);
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+  white-space: nowrap;
+}
+
+.jam-pop-slider {
+  flex: 1 1 auto;
+  min-width: 70px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.jam-pop-value {
+  font-family: var(--mono);
+  font-size: 0.66rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  min-width: 28px;
+  text-align: right;
+}
+
+.jam-pop-stepvalue {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: center;
+}
+
+.jam-pop-chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+
+.jam-pop-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  border-top: 1px solid var(--line-soft);
+  padding-top: 8px;
 }
 
 .jam-gen-btns {

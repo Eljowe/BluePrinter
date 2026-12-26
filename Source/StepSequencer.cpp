@@ -872,8 +872,14 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
                 if (! pn.active || pn.step != localStep)
                     continue;
 
+                // Multi-step notes sustain almost to the end of their span
+                // (and tie fully across the bar when they fill the pattern)
+                // so held notes/drones loop without an audible gap.
+                const double gateFraction = pn.lengthSteps >= pat.lengthSteps ? 1.0
+                                          : pn.lengthSteps > 1               ? 0.985
+                                                                             : 0.92;
                 const int64_t gateSamples = juce::jmax<int64_t> (
-                    1, static_cast<int64_t> (std::llround (samplesPer16th * static_cast<double> (juce::jmax (1, pn.lengthSteps)) * 0.92)));
+                    1, static_cast<int64_t> (std::llround (samplesPer16th * static_cast<double> (juce::jmax (1, pn.lengthSteps)) * gateFraction)));
                 const int64_t offSample = stepSample + gateSamples;
 
                 registerActiveNote (i, lane.targetKind, lane.midiChannel, pn.note, offSample, onEvent, offset);
