@@ -18,7 +18,8 @@ juce::Array<juce::File> Vst3Library::findVst3Files (const juce::File& folder, in
     if (! folder.isDirectory())
         return result;
 
-    // Recursive walk. A directory named *.vst3 is a VST3 bundle: it is
+    // Recursive walk. A directory named *.vst3 is a VST3 bundle (on macOS
+    // with AU hosting enabled, *.component bundles are recognised too): it is
     // added as a candidate (VST3PluginFormat can load a bundle by its
     // directory path) and NOT descended into — its actual binary lives
     // under Contents/x86_64-win/, and reporting both would duplicate
@@ -36,16 +37,23 @@ juce::Array<juce::File> Vst3Library::findVst3Files (const juce::File& folder, in
             while (it.next())
             {
                 const auto f = it.getFile();
+                const bool isVst3 = f.getFileName().endsWithIgnoreCase (".vst3");
+#if JUCE_PLUGINHOST_AU && JUCE_MAC
+                const bool isAuComponent = f.getFileName().endsWithIgnoreCase (".component");
+#else
+                const bool isAuComponent = false;
+#endif
+                const bool isPlugin = isVst3 || isAuComponent;
                 if (f.isDirectory())
                 {
-                    if (f.getFileName().endsWithIgnoreCase (".vst3"))
+                    if (isPlugin)
                     {
                         result.addIfNotAlreadyThere (f);
                         continue;
                     }
                     walk (f, depth + 1);
                 }
-                else if (f.getFileName().endsWithIgnoreCase (".vst3"))
+                else if (isPlugin)
                 {
                     result.addIfNotAlreadyThere (f);
                 }
@@ -109,6 +117,9 @@ juce::var Vst3Library::describeVst3File (const juce::File& file, juce::String& o
     {
         juce::AudioPluginFormatManager scanner;
         scanner.addFormat (std::make_unique<juce::VST3PluginFormat>());
+#if JUCE_PLUGINHOST_AU && JUCE_MAC
+        scanner.addFormat (std::make_unique<juce::AudioUnitPluginFormat>());
+#endif
 
         juce::OwnedArray<juce::PluginDescription> types;
         for (int i = 0; i < scanner.getNumFormats(); ++i)

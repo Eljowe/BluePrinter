@@ -4,6 +4,8 @@ import App from "./App";
 import UiScale from "./components/UiScale";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import "./styles.css";
+import "./styles/stage-mode.css";
+import "./styles/jam-mode.css";
 
 // WebView2 handles Ctrl+wheel / Ctrl +-  as page zoom by default, and JUCE
 // exposes no option to disable it. Page zoom scales the CSS pixel, which

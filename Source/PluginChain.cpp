@@ -62,6 +62,9 @@ PluginChain::PluginChain (Vst3Library& lib)
     // Register the VST3 format. addFormat takes ownership and deletes it
     // in the format manager's destructor.
     formatManager.addFormat (std::make_unique<juce::VST3PluginFormat>());
+#if JUCE_PLUGINHOST_AU && JUCE_MAC
+    formatManager.addFormat (std::make_unique<juce::AudioUnitPluginFormat>());
+#endif
 
     // The audio thread refills this snapshot every block; reserving it here
     // guarantees that push_back never allocates in processBlock.

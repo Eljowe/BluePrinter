@@ -98,6 +98,10 @@ if(WIN32)
         JUCE_ASIO=1)
 endif()
 
+if(APPLE)
+    target_compile_definitions(BluePrinter PRIVATE JUCE_PLUGINHOST_AU=1)
+endif()
+
 target_link_libraries(BluePrinter PRIVATE
     juce::juce_audio_basics
     juce::juce_audio_devices
