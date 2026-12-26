@@ -1382,6 +1382,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             if (auto* obj = data.getDynamicObject())
                 processor.setClickLevel (static_cast<float> (obj->getProperty ("level")));
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendSetClickOutputEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.setClickOutputChannelOffset (static_cast<int> (obj->getProperty ("outputOffset")));
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendSetClickParamsEvent, [&processor](juce::var data)
         {
             if (auto* obj = data.getDynamicObject())
@@ -2487,6 +2492,8 @@ juce::var BluePrinterWebViewEditor::makeTransportSnapshot() const
     obj->setProperty ("clipGuardCeiling", audioProcessor.getClipGuardCeilingDb());
     obj->setProperty ("clickPitch",        audioProcessor.getClickPitch());
     obj->setProperty ("clickLevel",        audioProcessor.getClickLevel());
+    obj->setProperty ("clickOutputOffset", audioProcessor.getClickOutputChannelOffset());
+    obj->setProperty ("outputChannels",    audioProcessor.getTotalNumOutputChannels());
     obj->setProperty ("clickAccentPitch",  audioProcessor.getClickAccentPitch());
     obj->setProperty ("clickDecay",        audioProcessor.getClickDecay());
     obj->setProperty ("clickVolume",       audioProcessor.getClickVolume());

@@ -37,12 +37,21 @@ public:
     // other beats use `tick`; subdivision clicks use `sub` and are never
     // accented. A backward jump in startPos is a clock reset and drops any
     // ringing clicks.
+    //
+    // `destChannelOffset` routes the click to one stereo output pair:
+    // 0 = Out 1-2 (pair starting at channel 0), 2 = Out 3-4, 4 = Out 5-6, …
+    // A positive offset inside the buffer writes only to channels
+    // `destChannelOffset` and `destChannelOffset + 1` (when present), so a
+    // cue pair can be kept off the main pair. Offset 0 — and an offset at or
+    // past the last channel (e.g. a saved 3-4 setting on a 2-out device) —
+    // falls back to the existing behaviour of writing every channel.
     void render (juce::AudioBuffer<float>& buffer,
                  juce::int64 startPos,
                  int numSamples,
                  const std::shared_ptr<const std::vector<float>>& tick,
                  const std::shared_ptr<const std::vector<float>>& accent,
-                 const std::shared_ptr<const std::vector<float>>& sub = nullptr);
+                 const std::shared_ptr<const std::vector<float>>& sub = nullptr,
+                 int destChannelOffset = 0);
 
     // Drops any ringing clicks (e.g. on release).
     void reset();
@@ -63,7 +72,8 @@ private:
     };
 
     void renderTail (juce::AudioBuffer<float>& buffer, ActiveClick& ac,
-                     juce::int64 startPos, juce::int64 endPos, int numChannels);
+                     juce::int64 startPos, juce::int64 endPos,
+                     int firstDestChannel, int numDestChannels);
 
     std::vector<ActiveClick> activeClicks;
     // Hard cap matching the constructor's reserve: the audio thread must never

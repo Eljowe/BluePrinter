@@ -232,6 +232,38 @@ BP_TEST (MetronomePlayer_rhythmHelpersNormaliseAndFit)
     BP_CHECK_EQ (MetronomePlayer::fitAccentMaskToBeats (0x0000, 4), 0x0000); // all-off is allowed
 }
 
+BP_TEST (MetronomePlayer_clickOutputOffsetRoutesToStereoPair)
+{
+    auto tick   = makeClickBuffer (10, 1.0f);
+    auto accent = makeClickBuffer (10, 2.0f);
+
+    // Offset 2 (Out 3-4) on a 4-channel buffer: the downbeat accent lands
+    // only on channels 2 and 3, leaving the main pair (0 and 1) silent.
+    {
+        MetronomePlayer player;
+        player.setContext (48000.0, 120.0, 4);
+        juce::AudioBuffer<float> block (4, 10);
+        block.clear();
+        player.render (block, 0, 10, tick, accent, nullptr, 2);
+        BP_CHECK_NEAR (block.getSample (0, 0), 0.0f, 0.0001f);
+        BP_CHECK_NEAR (block.getSample (1, 0), 0.0f, 0.0001f);
+        BP_CHECK_NEAR (block.getSample (2, 0), 2.0f, 0.001f);
+        BP_CHECK_NEAR (block.getSample (3, 0), 2.0f, 0.001f);
+    }
+
+    // Offset 2 on a 2-channel buffer is out of range (a saved cue pair on a
+    // smaller device): fall back to the main pair so the click stays audible.
+    {
+        MetronomePlayer player;
+        player.setContext (48000.0, 120.0, 4);
+        juce::AudioBuffer<float> block (2, 10);
+        block.clear();
+        player.render (block, 0, 10, tick, accent, nullptr, 2);
+        BP_CHECK_NEAR (block.getSample (0, 0), 2.0f, 0.001f);
+        BP_CHECK_NEAR (block.getSample (1, 0), 2.0f, 0.001f);
+    }
+}
+
 BP_TEST (MetronomePlayer_masterGainScalesAllVoicesWithoutChangingLiveMix)
 {
     auto tick   = makeClickBuffer (10, 1.0f);

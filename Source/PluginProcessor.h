@@ -442,6 +442,16 @@ public:
     float getClickLevel() const { return clickLevel.load (std::memory_order_acquire); }
     void setClickLevel (float levelDb);
 
+    // Dedicated click / metronome output pair (0 = Out 1-2, 2 = Out 3-4,
+    // 4 = Out 5-6, …; clamped 0..30). Routes the audible click and rehearsal
+    // count-in to a separate cue pair so it need not leak into the main pair
+    // on 4+-output interfaces. Monitor-only; persisted in host state and the
+    // properties file. An offset past the live output count falls back to
+    // the main mix in MetronomePlayer::render, so unplugging a multi-out
+    // interface keeps the click audible.
+    int  getClickOutputChannelOffset() const { return clickOutputChannelOffset.load (std::memory_order_acquire); }
+    void setClickOutputChannelOffset (int offset);
+
     // Click sound tuning (all message-thread). Stored, re-synthesized
     // immediately, and notified via transportChanged. Persisted in host
     // state with the other metronome settings.
@@ -1327,6 +1337,7 @@ private:
     // state like the other metronome settings. Tuned via the "Click
     // sound" popup in the transport.
     std::atomic<float> clickLevel { 0.0f };
+    std::atomic<int>   clickOutputChannelOffset { 0 };
     float clickPitch        = 1000.0f;  // normal tick frequency (Hz)
     float clickAccentPitch  = 1500.0f;  // bar-first-beat frequency (Hz)
     float clickDecay        = 90.0f;    // exponential decay rate (/s)

@@ -47,7 +47,8 @@ void MetronomePlayer::renderTail (juce::AudioBuffer<float>& buffer,
                                   ActiveClick& ac,
                                   juce::int64 startPos,
                                   juce::int64 endPos,
-                                  int numChannels)
+                                  int firstDestChannel,
+                                  int numDestChannels)
 {
     if (ac.buffer == nullptr || ac.readPos >= static_cast<int> (ac.buffer->size()))
         return;
@@ -68,7 +69,7 @@ void MetronomePlayer::renderTail (juce::AudioBuffer<float>& buffer,
     for (int j = 0; j < count; ++j)
     {
         const float sample = (*ac.buffer)[static_cast<size_t> (ac.readPos + j)] * gain;
-        for (int ch = 0; ch < numChannels; ++ch)
+        for (int ch = firstDestChannel; ch < firstDestChannel + numDestChannels; ++ch)
             buffer.addSample (ch, blockOff + j, sample);
     }
 
@@ -81,7 +82,8 @@ void MetronomePlayer::render (juce::AudioBuffer<float>& buffer,
                               int numSamples,
                               const std::shared_ptr<const std::vector<float>>& tick,
                               const std::shared_ptr<const std::vector<float>>& accent,
-                              const std::shared_ptr<const std::vector<float>>& sub)
+                              const std::shared_ptr<const std::vector<float>>& sub,
+                              int destChannelOffset)
 {
     // Copy the shared_ptrs once per call so a message-thread resynth can
     // never invalidate the buffers mid-render.
@@ -102,6 +104,17 @@ void MetronomePlayer::render (juce::AudioBuffer<float>& buffer,
     if (numChannels <= 0)
         return;
 
+    // Resolve the destination pair. A positive offset inside the buffer
+    // targets only that stereo pair; 0 and out-of-range offsets (a saved
+    // cue pair on a smaller device) keep the existing all-channels mix.
+    int firstDestChannel = 0;
+    int numDestChannels  = numChannels;
+    if (destChannelOffset > 0 && destChannelOffset < numChannels)
+    {
+        firstDestChannel = destChannelOffset;
+        numDestChannels  = (destChannelOffset + 1 < numChannels) ? 2 : 1;
+    }
+
     // A backward jump means the clock was reset (a new count-in / capture):
     // drop any click still ringing from the old clock so it cannot land on
     // the new beat grid.
@@ -113,7 +126,7 @@ void MetronomePlayer::render (juce::AudioBuffer<float>& buffer,
 
     // 1. Ring out clicks that started in earlier blocks.
     for (auto& ac : activeClicks)
-        renderTail (buffer, ac, startPos, endPos, numChannels);
+        renderTail (buffer, ac, startPos, endPos, firstDestChannel, numDestChannels);
 
     activeClicks.erase (std::remove_if (activeClicks.begin(), activeClicks.end(),
                                         [](const ActiveClick& ac)
@@ -181,7 +194,7 @@ void MetronomePlayer::render (juce::AudioBuffer<float>& buffer,
         ac.buffer     = click;
         ac.nextSample = clickSample;
         ac.readPos    = 0;
-        renderTail (buffer, ac, startPos, endPos, numChannels);
+        renderTail (buffer, ac, startPos, endPos, firstDestChannel, numDestChannels);
 
         if (activeClicks.size() >= maxActiveClicks)
             activeClicks.front() = ac;   // bounded: never reallocate on the audio thread

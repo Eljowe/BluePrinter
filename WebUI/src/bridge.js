@@ -160,6 +160,8 @@ export const FRONTEND_EVENTS = {
   setClickParams: "frontendSetClickParams",
   // Master click level in dB (-60..0; minimum mutes), monitor-only. { level }
   setClickLevel: "frontendSetClickLevel",
+  // Dedicated click output pair: { outputOffset } — 0 = Out 1-2, 2 = Out 3-4, …
+  setClickOutput: "frontendSetClickOutput",
   // Click rhythm (0050): { subdivision } (0 = off, 2/3/4 per beat) and
   // { accents: [bool…] } (one per beat of the current meter).
   setClickSubdivision: "frontendSetClickSubdivision",

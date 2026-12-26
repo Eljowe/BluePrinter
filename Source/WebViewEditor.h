@@ -186,6 +186,8 @@ public:
     static constexpr const char* frontendResetClipEvent         = "frontendResetClip";
     static constexpr const char* frontendSetClickParamsEvent   = "frontendSetClickParams";
     static constexpr const char* frontendSetClickLevelEvent    = "frontendSetClickLevel";
+    // { outputOffset } — dedicated click output pair (0 = Out 1-2, 2 = Out 3-4, …).
+    static constexpr const char* frontendSetClickOutputEvent   = "frontendSetClickOutput";
     // Click rhythm (0050): { subdivision } (0/2/3/4) and { accents: [bool…] }
     // (one per beat of the current meter) drive the metronome scheduling.
     static constexpr const char* frontendSetClickSubdivisionEvent = "frontendSetClickSubdivision";

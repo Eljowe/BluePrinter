@@ -2351,7 +2351,8 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
 
         if (metronomeEnabled.load (std::memory_order_acquire))
             metronomePlayer.render (buffer, clickPos, numSamples,
-                                    audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+                                    audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer,
+                                    clickOutputChannelOffset.load (std::memory_order_acquire));
     }
 
     if (takeRecorder.isOverdubCapture())
@@ -2388,7 +2389,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
     {
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
 
         const int64_t newPos = startPos + numSamples;
         const bool done = PreRoll::isComplete (
@@ -2414,7 +2415,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
     {
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
 
         const int64_t newPos = startPos + numSamples;
         const bool done = PreRoll::isComplete (
@@ -2456,7 +2457,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
     {
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
 
         const int64_t newPos = startPos + numSamples;
         const bool done = PreRoll::isComplete (
@@ -2494,7 +2495,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire)
             && clickDuringCapture.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
 
         const int64_t newPos = startPos + numSamples;
         metronomePosition.store (newPos, std::memory_order_release);
@@ -2513,7 +2514,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire)
             && clickDuringCapture.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
 
         const int64_t newPos = startPos + numSamples;
         metronomePosition.store (newPos, std::memory_order_release);
@@ -2527,7 +2528,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         const int64_t startPos = metronomePosition.load (std::memory_order_acquire);
         if (metronomeEnabled.load (std::memory_order_acquire)
             && clickDuringCapture.load (std::memory_order_acquire))
-            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+            metronomePlayer.render (buffer, startPos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
 
         const int64_t newPos = startPos + numSamples;
         metronomePosition.store (newPos, std::memory_order_release);
@@ -2577,7 +2578,7 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
             // ride the same clock and gate their own click with
             // clickDuringCapture.
             if (metronomeEnabled.load (std::memory_order_acquire))
-                metronomePlayer.render (buffer, blockStartMetronomePos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer);
+                metronomePlayer.render (buffer, blockStartMetronomePos, numSamples, audioClickBuffer, audioAccentClickBuffer, audioSubClickBuffer, clickOutputChannelOffset.load (std::memory_order_acquire));
         }
 
         const int64_t clockPos = metronomePosition.load (std::memory_order_acquire);
@@ -4466,6 +4467,20 @@ void BluePrinterAudioProcessor::setClickLevel (float levelDb)
     if (clickLevel.load (std::memory_order_acquire) == clamped)
         return;
     clickLevel.store (clamped, std::memory_order_release);
+    listeners.call ([](Listener& l) { l.transportChanged(); });
+}
+
+void BluePrinterAudioProcessor::setClickOutputChannelOffset (int offset)
+{
+    const int clamped = juce::jlimit (0, 30, offset);
+    if (clickOutputChannelOffset.load (std::memory_order_acquire) == clamped)
+        return;
+    clickOutputChannelOffset.store (clamped, std::memory_order_release);
+    if (auto* props = getUserState())
+    {
+        props->setValue ("clickOutputOffset", clamped);
+        props->saveIfNeeded();
+    }
     listeners.call ([](Listener& l) { l.transportChanged(); });
 }
 
@@ -6869,6 +6884,7 @@ void BluePrinterAudioProcessor::getStateInformation (juce::MemoryBlock& destData
     state.setProperty ("midiDeviceName",   midiClockOutput.getDeviceName(),    nullptr);
     // Click sound tuning.
     state.setProperty ("clickLevel",        clickLevel.load(), nullptr);
+    state.setProperty ("clickOutputOffset", clickOutputChannelOffset.load(), nullptr);
     state.setProperty ("clickPitch",        clickPitch,        nullptr);
     state.setProperty ("clickAccentPitch",  clickAccentPitch,  nullptr);
     state.setProperty ("clickDecay",        clickDecay,        nullptr);
@@ -6956,6 +6972,9 @@ void BluePrinterAudioProcessor::setStateInformation (const void* data, int sizeI
             clickLevel.store (std::isfinite (savedClickLevel)
                                   ? juce::jlimit (-60.0f, 10.0f, savedClickLevel) : 0.0f,
                               std::memory_order_release);
+            clickOutputChannelOffset.store (
+                juce::jlimit (0, 30, static_cast<int> (state.getProperty ("clickOutputOffset", 0))),
+                std::memory_order_release);
             clickPitch        = static_cast<float> (state.getProperty ("clickPitch",        1000.0f));
             clickAccentPitch  = static_cast<float> (state.getProperty ("clickAccentPitch",  1500.0f));
             clickDecay        = static_cast<float> (state.getProperty ("clickDecay",         90.0f));
@@ -7099,6 +7118,9 @@ void BluePrinterAudioProcessor::restoreUserState()
 
     // 1. Library folder. Setting it auto-loads any .wav sidecars.
     saveDryEnabled.store (props->getBoolValue ("saveDryEnabled", false), std::memory_order_release);
+    clickOutputChannelOffset.store (
+        juce::jlimit (0, 30, props->getIntValue ("clickOutputOffset", 0)),
+        std::memory_order_release);
     {
         const auto midiJson = props->getValue ("liveMidiBindings");
         if (midiJson.isNotEmpty())

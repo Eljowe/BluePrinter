@@ -58,6 +58,16 @@ function ClickSoundPopover({ transport, beats, accents, onAccentsChange, onClose
     emit(FRONTEND_EVENTS.setClickParams, CLICK_DEFAULTS);
   };
 
+  const outputChannels = Number(transport?.outputChannels || 2);
+  const clickOutputOffset = Number(transport?.clickOutputOffset ?? 0);
+  const clickOutOffsets = Array.from(
+    { length: Math.max(1, Math.floor(outputChannels / 2)) },
+    (_, i) => i * 2,
+  );
+  if (!clickOutOffsets.includes(clickOutputOffset))
+    clickOutOffsets.push(clickOutputOffset);
+  clickOutOffsets.sort((a, b) => a - b);
+
   return (
     <div className="click-popover" role="dialog" aria-label="Click sound settings">
       <div className="click-popover-header">
@@ -115,6 +125,30 @@ function ClickSoundPopover({ transport, beats, accents, onAccentsChange, onClose
         onChange={(v) => update("noise", v)}
         format={(v) => v.toFixed(2)}
       />
+
+      {outputChannels > 2 ? (
+        <label
+          className="click-slider"
+          title="Output pair for the audible click and count-in — route it to a separate headphone/IEM cue pair on 4+-output interfaces"
+        >
+          <span className="click-slider-label">Click Out</span>
+          <select
+            className="midi-device-select"
+            value={String(clickOutputOffset)}
+            onChange={(e) =>
+              emit(FRONTEND_EVENTS.setClickOutput, {
+                outputOffset: Number(e.target.value),
+              })
+            }
+          >
+            {clickOutOffsets.map((offset) => (
+              <option key={offset} value={offset}>
+                {offset + 1}-{offset + 2}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
 
       <div className="click-accents" role="group" aria-label="Bar accents">
         <span className="click-slider-label">Bar accents</span>
