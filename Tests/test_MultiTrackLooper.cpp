@@ -92,3 +92,53 @@ BP_TEST (MultiTrackLooper_overdubsMutesAndClearsIndependently)
                  static_cast<int> (MultiTrackLooper::LaneState::Empty));
     BP_CHECK_NEAR (mixOut.getSample (0, 0), 0.0f, 0.001f);
 }
+
+BP_TEST (MultiTrackLooper_copyLaneAudioToCopiesRecordedLaneAtGain)
+{
+    MultiTrackLooper looper;
+    looper.prepare (48000.0, 16);
+    looper.setLaneLengthBars (0, 1);
+
+    const int samplesPerBar = 200;
+    juce::AudioBuffer<float> dest;
+
+    // Empty lanes and invalid indices have nothing to copy.
+    BP_CHECK (! looper.copyLaneAudioTo (0, dest));
+    BP_CHECK (! looper.copyLaneAudioTo (1, dest));
+    BP_CHECK (! looper.copyLaneAudioTo (-1, dest));
+    BP_CHECK (! looper.copyLaneAudioTo (MultiTrackLooper::maxLanes, dest));
+
+    // Record one bar of 0.25 on lane 0 -> Playing.
+    auto input = makeConstantBuffer (2, 200, 0.25f);
+    juce::AudioBuffer<float> mixOut (2, 200);
+    looper.triggerLaneRecord (0);
+    mixOut.clear();
+    looper.processBlock (input, mixOut, 200, 0, samplesPerBar);
+    BP_CHECK_EQ (static_cast<int> (looper.getLaneStatus (0).state),
+                 static_cast<int> (MultiTrackLooper::LaneState::Playing));
+
+    // The other lanes are still empty.
+    BP_CHECK (! looper.copyLaneAudioTo (1, dest));
+
+    // At -6 dB the copied 0.25 signal lands at ~0.125, stereo, loop length.
+    looper.setLaneGainDb (0, -6.0f);
+    BP_CHECK (looper.copyLaneAudioTo (0, dest));
+    BP_CHECK_EQ (dest.getNumChannels(), 2);
+    BP_CHECK_EQ (dest.getNumSamples(), 200);
+    BP_CHECK_NEAR (dest.getSample (0, 0), 0.125f, 0.002f);
+    BP_CHECK_NEAR (dest.getSample (1, 199), 0.125f, 0.002f);
+
+    // An explicit per-lane copy still works while the lane is muted
+    // (unlike the full-mix bounce, which skips muted lanes).
+    looper.setLaneMuted (0, true);
+    BP_CHECK (looper.copyLaneAudioTo (0, dest));
+    BP_CHECK_NEAR (dest.getSample (0, 0), 0.125f, 0.002f);
+
+    // Clearing the lane makes it empty again.
+    looper.setLaneMuted (0, false);
+    looper.clearLane (0);
+    auto silence = makeConstantBuffer (2, 200, 0.0f);
+    mixOut.clear();
+    looper.processBlock (silence, mixOut, 200, 200, samplesPerBar);
+    BP_CHECK (! looper.copyLaneAudioTo (0, dest));
+}

@@ -300,11 +300,13 @@ export const FRONTEND_EVENTS = {
   jamLoopSetMuted: "frontendJamLoopSetMuted",
   jamLoopSetGainDb: "frontendJamLoopSetGainDb",
   jamLoopClear: "frontendJamLoopClear",
+  jamLoopSetName: "frontendJamLoopSetName",
   jamSaveSet: "frontendJamSaveSet",
   jamUpdateSetMeta: "frontendJamUpdateSetMeta",
   jamLoadSet: "frontendJamLoadSet",
   jamDeleteSet: "frontendJamDeleteSet",
   jamBounceToLibrary: "frontendJamBounceToLibrary",
+  jamExportStems: "frontendJamExportStems",
 };
 
 export const BACKEND_EVENTS = {

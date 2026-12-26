@@ -1,5 +1,57 @@
 #include "PluginProcessor.h"
 
+namespace
+{
+// Writes `buffer` as a 24-bit WAV at `file` (the stem-export format used by
+// the song mixdown). Returns false with `outError` describing the failure.
+bool writeJamWav24File (const juce::File& file,
+                        const juce::AudioBuffer<float>& buffer,
+                        double sampleRate,
+                        juce::String& outError)
+{
+    if (buffer.getNumSamples() <= 0 || buffer.getNumChannels() <= 0)
+    {
+        outError = "no audio";
+        return false;
+    }
+
+    std::unique_ptr<juce::FileOutputStream> stream (file.createOutputStream());
+    if (stream == nullptr)
+    {
+        outError = "could not open the file";
+        return false;
+    }
+
+    juce::WavAudioFormat wav;
+    auto* rawStream = stream.get();
+    std::unique_ptr<juce::AudioFormatWriter> writer (wav.createWriterFor (
+        rawStream, sampleRate,
+        static_cast<unsigned int> (buffer.getNumChannels()), 24, {}, 0));
+    if (writer == nullptr)
+    {
+        outError = "could not create a WAV writer";
+        return false;
+    }
+
+    // createWriterFor takes ownership only on success; the stream
+    // unique_ptr closes it on the failure path above.
+    stream.release();
+
+    if (! writer->writeFromAudioSampleBuffer (buffer, 0, buffer.getNumSamples()))
+    {
+        outError = "could not write the audio";
+        return false;
+    }
+
+    return true;
+}
+
+juce::String sanitiseJamFileName (const juce::String& raw)
+{
+    return raw.replaceCharacters ("<>:\"/\\|?*", "_").trim();
+}
+} // namespace
+
 // =============================================================================
 // Jam Mode (0073/0074)
 // =============================================================================
@@ -31,13 +83,12 @@ juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
     obj->setProperty ("midiBindings", midiControllerMap.toVar());
 
     juce::Array<juce::var> loopsArr;
-    const char* defaultLoopNames[MultiTrackLooper::maxLanes] = { "Bass", "Guitar", "Lead", "Texture" };
     for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
     {
         const auto st = jamLooper.getLaneStatus (i);
         auto* lObj = new juce::DynamicObject();
         lObj->setProperty ("index", i);
-        lObj->setProperty ("name", defaultLoopNames[i]);
+        lObj->setProperty ("name", jamLoopLaneNames[static_cast<size_t> (i)]);
         lObj->setProperty ("state", static_cast<int> (st.state));
         lObj->setProperty ("lengthBars", st.lengthBars);
         lObj->setProperty ("lengthSamples", st.lengthSamples);
@@ -308,6 +359,18 @@ void BluePrinterAudioProcessor::jamLoopClear (int laneIndex)
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
 }
 
+void BluePrinterAudioProcessor::jamLoopSetName (int laneIndex, const juce::String& name)
+{
+    if (laneIndex < 0 || laneIndex >= MultiTrackLooper::maxLanes)
+        return;
+
+    static const std::array<juce::String, 4> defaultLaneNames { "Bass", "Guitar", "Lead", "Texture" };
+    const auto clean = name.trim().substring (0, 32);
+    jamLoopLaneNames[static_cast<size_t> (laneIndex)] =
+        clean.isNotEmpty() ? clean : defaultLaneNames[static_cast<size_t> (laneIndex)];
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
 bool BluePrinterAudioProcessor::saveJamSet (const juce::String& name, const juce::String& existingId,
                                             const juce::String& key, const juce::String& color,
                                             const juce::String& tags, const juce::String& comments,
@@ -331,6 +394,7 @@ bool BluePrinterAudioProcessor::saveJamSet (const juce::String& name, const juce
     doc.sequencerState = stepSequencer.toVar();
     for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
         doc.loopLaneBars[static_cast<size_t> (i)] = jamLooper.getLaneStatus (i).lengthBars;
+    doc.loopLaneNames = jamLoopLaneNames;
 
     if (! jamSetStore.saveSet (doc, outId, outError))
         return false;
@@ -388,6 +452,7 @@ bool BluePrinterAudioProcessor::loadJamSet (const juce::String& id, juce::String
     stepSequencer.fromVar (doc.sequencerState);
     for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
         jamLooper.setLaneLengthBars (i, doc.loopLaneBars[static_cast<size_t> (i)]);
+    jamLoopLaneNames = doc.loopLaneNames;
 
     activeJamSetId = doc.id;
     activeJamSetName = doc.name;
@@ -423,18 +488,47 @@ bool BluePrinterAudioProcessor::deleteJamSet (const juce::String& id)
     return true;
 }
 
-bool BluePrinterAudioProcessor::bounceJamToLibrary (const juce::String& name, juce::String& outError)
+bool BluePrinterAudioProcessor::bounceJamToLibrary (const juce::String& name, juce::String& outError,
+                                                    int laneIndex)
 {
     juce::AudioBuffer<float> mix;
-    if (! jamLooper.bounceMixTo (mix))
-    {
-        outError = "No active jam loops to bounce. Record at least one loop lane first.";
-        return false;
-    }
+    juce::String title;
 
-    const juce::String title = name.trim().isNotEmpty()
-        ? name.trim().substring (0, 64)
-        : (activeJamSetName.isNotEmpty() ? (activeJamSetName + " bounce") : "Jam Bounce");
+    if (laneIndex >= 0)
+    {
+        if (laneIndex >= MultiTrackLooper::maxLanes)
+        {
+            outError = "Invalid jam loop lane.";
+            return false;
+        }
+
+        if (! jamLooper.copyLaneAudioTo (laneIndex, mix))
+        {
+            outError = "No audio recorded on that jam loop lane yet.";
+            return false;
+        }
+
+        juce::String laneName = jamLoopLaneNames[static_cast<size_t> (laneIndex)].trim();
+        if (laneName.isEmpty())
+            laneName = name.trim();
+        if (laneName.isEmpty())
+            laneName = "Lane " + juce::String (laneIndex + 1);
+
+        const juce::String setName = activeJamSetName.trim();
+        title = (setName.isNotEmpty() ? (setName + " - " + laneName) : laneName).substring (0, 64);
+    }
+    else
+    {
+        if (! jamLooper.bounceMixTo (mix))
+        {
+            outError = "No active jam loops to bounce. Record at least one loop lane first.";
+            return false;
+        }
+
+        title = name.trim().isNotEmpty()
+            ? name.trim().substring (0, 64)
+            : (activeJamSetName.isNotEmpty() ? (activeJamSetName + " bounce") : "Jam Bounce");
+    }
 
     auto snippet = library.addSnippet (
         std::make_shared<juce::AudioBuffer<float>> (std::move (mix)),
@@ -454,4 +548,83 @@ bool BluePrinterAudioProcessor::bounceJamToLibrary (const juce::String& name, ju
 
     listeners.call ([](Listener& l) { l.libraryChanged(); });
     return true;
+}
+
+int BluePrinterAudioProcessor::exportJamStemsToFolder (const juce::File& folder, juce::String& outError)
+{
+    outError.clear();
+
+    if (folder == juce::File())
+    {
+        outError = "No export folder was selected.";
+        return 0;
+    }
+    if (! folder.isDirectory() && ! folder.createDirectory())
+    {
+        outError = "Could not create the export folder.";
+        return 0;
+    }
+
+    const double sampleRate = currentSampleRate > 0.0 ? currentSampleRate
+                              : (getSampleRate() > 0.0 ? getSampleRate() : 44100.0);
+
+    juce::StringArray usedNames;
+    juce::StringArray failures;
+    int written = 0;
+
+    const auto uniqueFileName = [&usedNames] (const juce::String& baseName)
+    {
+        juce::String uniqueName = baseName;
+        int suffix = 2;
+        while (usedNames.contains (uniqueName))
+            uniqueName = baseName + "-" + juce::String (suffix++);
+        usedNames.add (uniqueName);
+        return uniqueName;
+    };
+
+    for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
+    {
+        juce::AudioBuffer<float> laneAudio;
+        if (! jamLooper.copyLaneAudioTo (i, laneAudio))
+            continue;
+
+        juce::String laneName = sanitiseJamFileName (jamLoopLaneNames[static_cast<size_t> (i)]);
+        if (laneName.isEmpty())
+            laneName = "Lane " + juce::String (i + 1);
+
+        const juce::String uniqueName = uniqueFileName (laneName);
+        const auto file = folder.getChildFile (uniqueName + ".wav");
+
+        juce::String writeError;
+        if (writeJamWav24File (file, laneAudio, sampleRate, writeError))
+            ++written;
+        else
+            failures.add (uniqueName + ": " + writeError);
+    }
+
+    juce::AudioBuffer<float> mix;
+    if (jamLooper.bounceMixTo (mix))
+    {
+        const juce::String mixName = uniqueFileName ("Mix");
+        const auto file = folder.getChildFile (mixName + ".wav");
+
+        juce::String writeError;
+        if (writeJamWav24File (file, mix, sampleRate, writeError))
+            ++written;
+        else
+            failures.add (mixName + ": " + writeError);
+    }
+
+    if (written <= 0)
+    {
+        outError = failures.isNotEmpty()
+            ? "Could not export Jam stems: " + failures.joinIntoString ("; ")
+            : "No active jam loops to export. Record at least one loop lane first.";
+        return 0;
+    }
+
+    if (failures.isNotEmpty())
+        outError = "Some Jam stems failed: " + failures.joinIntoString ("; ");
+
+    return written;
 }

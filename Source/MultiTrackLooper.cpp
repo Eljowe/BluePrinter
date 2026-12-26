@@ -325,3 +325,31 @@ bool MultiTrackLooper::bounceMixTo (juce::AudioBuffer<float>& outBuffer) const
     }
     return true;
 }
+
+bool MultiTrackLooper::copyLaneAudioTo (int laneIndex, juce::AudioBuffer<float>& dest) const
+{
+    if (laneIndex < 0 || laneIndex >= maxLanes)
+        return false;
+
+    const auto& lane = lanes[static_cast<size_t> (laneIndex)];
+    const auto st = static_cast<LaneState> (lane.reportedState.load (std::memory_order_acquire));
+    const int len = lane.reportedLengthSamples.load (std::memory_order_acquire);
+
+    // Empty = never recorded (or cleared): no Playing/Overdubbing/Stopped
+    // audio of positive length in the preallocated buffer.
+    if (len <= 0 || lane.buffer.getNumSamples() < len
+        || (st != LaneState::Playing && st != LaneState::Overdubbing && st != LaneState::Stopped))
+        return false;
+
+    dest.setSize (2, len, false, true, false);
+    dest.clear();
+
+    const float gain = juce::Decibels::decibelsToGain (lane.gainDb.load (std::memory_order_acquire));
+    dest.addFrom (0, 0, lane.buffer, 0, 0, len, gain);
+    if (lane.buffer.getNumChannels() > 1)
+        dest.addFrom (1, 0, lane.buffer, 1, 0, len, gain);
+    else
+        dest.addFrom (1, 0, lane.buffer, 0, 0, len, gain);
+
+    return true;
+}

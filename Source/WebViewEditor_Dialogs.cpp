@@ -449,6 +449,50 @@ void BluePrinterWebViewEditor::handleExportStems(const juce::var& data)
     exportStemsWithDialog (source, start.getChildFile (defaultName + ".wav"));
 }
 
+void BluePrinterWebViewEditor::handleExportJamStems()
+{
+    juce::File start (audioProcessor.getLibraryFolder());
+    if (! start.isDirectory())
+        start = juce::File::getSpecialLocation (juce::File::userMusicDirectory);
+
+    activeFileChooser = std::make_unique<juce::FileChooser> (
+        "Export Jam stems",
+        start,
+        "",
+        true);
+
+    auto flags = juce::FileBrowserComponent::openMode
+               | juce::FileBrowserComponent::canSelectDirectories;
+
+    juce::Component::SafePointer<BluePrinterWebViewEditor> safeThis (this);
+    activeFileChooser->launchAsync (flags, [safeThis](const juce::FileChooser& chooser)
+    {
+        if (safeThis == nullptr)
+            return;
+        auto folder = chooser.getResult();
+        safeThis->activeFileChooser.reset();
+        if (folder == juce::File())
+        {
+            safeThis->sendNotification ("Export cancelled.", "info");
+            return;
+        }
+
+        juce::String error;
+        const int written = safeThis->audioProcessor.exportJamStemsToFolder (folder, error);
+        if (written > 0)
+        {
+            auto message = "Exported " + juce::String (written) + " Jam stems.";
+            if (error.isNotEmpty())
+                message << " Some failed: " << error;
+            safeThis->sendNotification (message, "info");
+        }
+        else if (error.isNotEmpty())
+        {
+            safeThis->sendNotification (error, "error");
+        }
+    });
+}
+
 void BluePrinterWebViewEditor::exportStemsWithDialog(const juce::String& source,
                                                      const juce::File& startingFile)
 {

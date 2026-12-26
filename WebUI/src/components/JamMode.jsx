@@ -193,6 +193,13 @@ export function JamMode({
   const bindings = Array.isArray(jamState?.midiBindings) ? jamState.midiBindings : [];
   const chains = Array.isArray(jamState?.chains) ? jamState.chains : [];
   const loopLanes = Array.isArray(jamState?.loopLanes) ? jamState.loopLanes : [];
+  // A lane only carries a bounceable recording once capture finishes:
+  // states 3 (Playing), 4 (Overdubbing) and 5 (Stopped) with samples recorded.
+  const laneHasAudio = (lane) => {
+    const st = Number(lane?.state ?? 0);
+    return Number(lane?.lengthSamples ?? 0) > 0 && (st === 3 || st === 4 || st === 5);
+  };
+  const hasLoopAudio = loopLanes.some(laneHasAudio);
   const sets = Array.isArray(jamState?.sets) ? jamState.sets : [];
   const seqLanes = Array.isArray(jamState?.sequencer?.lanes) ? jamState.sequencer.lanes : [];
   // Pattern chaining: top-level snapshot fields, falling back to the
@@ -1063,6 +1070,24 @@ export function JamMode({
             <span className="section-index" aria-hidden="true">03</span>
             <h2 className="bp-section-title">Synced Looper</h2>
             <span className="stage-rig-meta">Keys 1–4 arm/overdub on next bar · Mute is instant</span>
+            <button
+              type="button"
+              className="stage-mini-btn"
+              onClick={() => emit(FRONTEND_EVENTS.jamBounceToLibrary, { name: activeSetName || "Jam Bounce" })}
+              disabled={!hasLoopAudio}
+              title="Bounce the full jam loop mix to the Snippet Library"
+            >
+              Bounce to Library
+            </button>
+            <button
+              type="button"
+              className="stage-mini-btn"
+              onClick={() => emit(FRONTEND_EVENTS.jamExportStems)}
+              disabled={!hasLoopAudio}
+              title="Export each recorded loop lane plus the mix as WAV stems to a folder"
+            >
+              Export Stems
+            </button>
           </div>
           <div className="jam-looper-grid">
             {loopLanes.map((lane) => {
@@ -1079,7 +1104,13 @@ export function JamMode({
                 >
                   <div className="jam-loop-head">
                     <span className="stage-pad-num">{String(lane.index + 1).padStart(2, "0")}</span>
-                    <span className="jam-loop-name">{lane.name}</span>
+                    <LaneNameInput
+                      value={lane.name}
+                      onCommit={(newName) => emit(FRONTEND_EVENTS.jamLoopSetName, {
+                        lane: lane.index,
+                        name: newName,
+                      })}
+                    />
                     <select
                       className="jam-bars-select"
                       value={Number(lane.lengthBars ?? 4)}
@@ -1137,6 +1168,19 @@ export function JamMode({
                     >
                       CLR
                     </button>
+                    {laneHasAudio(lane) ? (
+                      <button
+                        type="button"
+                        className="stage-mini-btn"
+                        onClick={() => emit(FRONTEND_EVENTS.jamBounceToLibrary, {
+                          lane: lane.index,
+                          name: lane.name,
+                        })}
+                        title={`Bounce ${lane.name} to the Snippet Library`}
+                      >
+                        → Lib
+                      </button>
+                    ) : null}
                     <JamMidiPill
                       action={`jam:loop:${lane.index}`}
                       bindings={bindings}

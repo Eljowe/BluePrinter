@@ -305,11 +305,13 @@ public:
     static constexpr const char* frontendJamLoopSetMutedEvent      = "frontendJamLoopSetMuted";
     static constexpr const char* frontendJamLoopSetGainDbEvent     = "frontendJamLoopSetGainDb";
     static constexpr const char* frontendJamLoopClearEvent         = "frontendJamLoopClear";
+    static constexpr const char* frontendJamLoopSetNameEvent       = "frontendJamLoopSetName";
     static constexpr const char* frontendJamSaveSetEvent           = "frontendJamSaveSet";
     static constexpr const char* frontendJamUpdateSetMetaEvent     = "frontendJamUpdateSetMeta";
     static constexpr const char* frontendJamLoadSetEvent           = "frontendJamLoadSet";
     static constexpr const char* frontendJamDeleteSetEvent         = "frontendJamDeleteSet";
     static constexpr const char* frontendJamBounceToLibraryEvent   = "frontendJamBounceToLibrary";
+    static constexpr const char* frontendJamExportStemsEvent       = "frontendJamExportStems";
     static constexpr const char* frontendJamTransposePatternEvent  = "frontendJamTransposePattern";
     static constexpr const char* frontendJamCopyBarEvent           = "frontendJamCopyBar";
 
@@ -331,6 +333,7 @@ public:
     void handleExportSnippetDry(const juce::var& data);
     void handleExportSongTakeDry(const juce::var& data);
     void handleExportStems(const juce::var& data);
+    void handleExportJamStems();
     void handleImportAudio();
     void handleImportAudioData(const juce::var& data);
     void handleSaveLoop();

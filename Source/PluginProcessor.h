@@ -833,6 +833,7 @@ public:
     void jamLoopSetMuted (int laneIndex, bool muted);
     void jamLoopSetGainDb (int laneIndex, float db);
     void jamLoopClear (int laneIndex);
+    void jamLoopSetName (int laneIndex, const juce::String& name);
     bool saveJamSet (const juce::String& name, const juce::String& existingId,
                      const juce::String& key, const juce::String& color,
                      const juce::String& tags, const juce::String& comments,
@@ -844,7 +845,11 @@ public:
                            bool favourite, juce::String& outError);
     bool loadJamSet (const juce::String& id, juce::String& outError);
     bool deleteJamSet (const juce::String& id);
-    bool bounceJamToLibrary (const juce::String& name, juce::String& outError);
+    bool bounceJamToLibrary (const juce::String& name, juce::String& outError, int laneIndex = -1);
+    // Writes one 24-bit WAV per non-empty loop lane (<laneName>.wav) plus
+    // Mix.wav into `folder`. Returns the number of files written, or 0 with
+    // `outError` set if every lane is empty (or the folder cannot be used).
+    int exportJamStemsToFolder (const juce::File& folder, juce::String& outError);
 
     // Stage Mode & Live Rigs (0070/0071). Message thread only.
     juce::var getLiveStateSnapshot() const;
@@ -1259,6 +1264,7 @@ private:
     StepSequencer    stepSequencer;
     MultiTrackLooper jamLooper;
     JamSetStore      jamSetStore;
+    std::array<juce::String, 4> jamLoopLaneNames { "Bass", "Guitar", "Lead", "Texture" };
     juce::String     activeJamSetId;
     juce::String     activeJamSetName;
     juce::String     activeJamSetKey;

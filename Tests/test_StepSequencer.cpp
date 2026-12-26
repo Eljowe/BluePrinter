@@ -563,6 +563,75 @@ BP_TEST (JamSetStore_richMetadataRoundTripAndBackwardCompat)
     dir.deleteRecursively();
 }
 
+BP_TEST (JamSetStore_loopLaneNamesPersistenceAndBackwardCompat)
+{
+    // A fresh document defaults to the built-in loop lane names.
+    JamSetDocument defaults;
+    BP_CHECK_EQ (defaults.loopLaneNames[0], juce::String ("Bass"));
+    BP_CHECK_EQ (defaults.loopLaneNames[1], juce::String ("Guitar"));
+    BP_CHECK_EQ (defaults.loopLaneNames[2], juce::String ("Lead"));
+    BP_CHECK_EQ (defaults.loopLaneNames[3], juce::String ("Texture"));
+
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("bp-jam-lane-names-test-" + juce::Uuid().toString());
+    BP_CHECK (dir.createDirectory());
+    JamSetStore store (dir);
+
+    // --- Custom lane names round-trip through save/load --------------------
+    JamSetDocument doc;
+    doc.id = "";
+    doc.name = "Lane Names Jam";
+    doc.bpm = 124.0;
+    doc.loopLaneNames = { "Sub Bass", "Rhythm", "Lead Synth", "Pad" };
+
+    juce::String outId, error;
+    BP_CHECK (store.saveSet (doc, outId, error));
+    BP_CHECK_EQ (outId, juce::String ("lane-names-jam"));
+
+    JamSetDocument loaded;
+    BP_CHECK (store.loadSet (outId, loaded, error));
+    BP_CHECK_EQ (loaded.loopLaneNames[0], juce::String ("Sub Bass"));
+    BP_CHECK_EQ (loaded.loopLaneNames[1], juce::String ("Rhythm"));
+    BP_CHECK_EQ (loaded.loopLaneNames[2], juce::String ("Lead Synth"));
+    BP_CHECK_EQ (loaded.loopLaneNames[3], juce::String ("Pad"));
+
+    // --- updateSetMeta preserves the custom lane names ---------------------
+    BP_CHECK (store.updateSetMeta (outId, "Lane Names Renamed", "", "", "", "", false, error));
+
+    JamSetDocument afterMeta;
+    BP_CHECK (store.loadSet (outId, afterMeta, error));
+    BP_CHECK_EQ (afterMeta.loopLaneNames[0], juce::String ("Sub Bass"));
+    BP_CHECK_EQ (afterMeta.loopLaneNames[3], juce::String ("Pad"));
+
+    // --- An empty saved entry falls back to that lane's default ------------
+    JamSetDocument blankEntry;
+    blankEntry.id = outId;
+    blankEntry.name = "Lane Names Renamed";
+    blankEntry.loopLaneNames = { "", "Rhythm", "", "Pad" };
+    BP_CHECK (store.saveSet (blankEntry, outId, error));
+
+    JamSetDocument loadedBlank;
+    BP_CHECK (store.loadSet (outId, loadedBlank, error));
+    BP_CHECK_EQ (loadedBlank.loopLaneNames[0], juce::String ("Bass"));
+    BP_CHECK_EQ (loadedBlank.loopLaneNames[1], juce::String ("Rhythm"));
+    BP_CHECK_EQ (loadedBlank.loopLaneNames[2], juce::String ("Lead"));
+    BP_CHECK_EQ (loadedBlank.loopLaneNames[3], juce::String ("Pad"));
+
+    // --- Backward-compatible: a legacy set without loopLaneNames -----------
+    const auto legacyFile = dir.getChildFile ("legacy-lanes.json");
+    BP_CHECK (legacyFile.replaceWithText (
+        "{\"version\":1,\"id\":\"legacy-lanes\",\"name\":\"Legacy Lanes\",\"bpm\":120}"));
+
+    JamSetDocument legacy;
+    BP_CHECK (store.loadSet ("legacy-lanes", legacy, error));
+    BP_CHECK_EQ (legacy.loopLaneNames[0], juce::String ("Bass"));
+    BP_CHECK_EQ (legacy.loopLaneNames[1], juce::String ("Guitar"));
+    BP_CHECK_EQ (legacy.loopLaneNames[2], juce::String ("Lead"));
+    BP_CHECK_EQ (legacy.loopLaneNames[3], juce::String ("Texture"));
+
+    dir.deleteRecursively();
+}
+
 BP_TEST (StepSequencer_patternChainAdvancesAfterBarCounts)
 {
     StepSequencer seq;

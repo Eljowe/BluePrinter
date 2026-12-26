@@ -312,6 +312,7 @@ struct JamSetDocument
     juce::String updatedAt;    // ISO-8601, set by saveSet/updateSetMeta
     juce::var    sequencerState;
     std::array<int, 4> loopLaneBars { 4, 4, 4, 4 };
+    std::array<juce::String, 4> loopLaneNames { "Bass", "Guitar", "Lead", "Texture" };
 };
 
 class JamSetStore
@@ -327,8 +328,8 @@ public:
     bool loadSet (const juce::String& id, JamSetDocument& outDoc, juce::String& outError) const;
     bool deleteSet (const juce::String& id) const;
     // Inline metadata edit: updates only name/key/color/tags/comments/
-    // favourite (+ updatedAt) on disk, preserving bpm, sequencer state and
-    // loopLaneBars. Writes atomically via TemporaryFile.
+    // favourite (+ updatedAt) on disk, preserving bpm, sequencer state,
+    // loopLaneBars and loopLaneNames. Writes atomically via TemporaryFile.
     bool updateSetMeta (const juce::String& id, const juce::String& name,
                         const juce::String& key, const juce::String& color,
                         const juce::String& tags, const juce::String& comments,

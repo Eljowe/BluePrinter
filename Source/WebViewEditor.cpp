@@ -1055,6 +1055,12 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             if (auto* obj = data.getDynamicObject())
                 processor.jamLoopClear (static_cast<int> (obj->getProperty ("lane")));
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamLoopSetNameEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+                processor.jamLoopSetName (static_cast<int> (obj->getProperty ("lane")),
+                                          obj->getProperty ("name").toString());
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendJamSaveSetEvent, [&processor, owner](juce::var data)
         {
             if (auto* obj = data.getDynamicObject())
@@ -1115,8 +1121,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
         .withEventListener(BluePrinterWebViewEditor::frontendJamBounceToLibraryEvent, [&processor, owner](juce::var data)
         {
             const juce::String name = data.isObject() ? data.getProperty ("name", "").toString() : juce::String();
+            const int laneIndex = data.isObject()
+                ? static_cast<int> (data.getProperty ("lane", -1))
+                : -1;
             juce::String outErr;
-            if (processor.bounceJamToLibrary (name, outErr))
+            if (processor.bounceJamToLibrary (name, outErr, laneIndex))
             {
                 if (owner != nullptr)
                     owner->sendNotification ("Bounced Jam loops to Library.", "info");
@@ -1125,6 +1134,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             {
                 owner->sendNotification (outErr, "warning");
             }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamExportStemsEvent, [owner](juce::var)
+        {
+            if (owner != nullptr)
+                owner->handleExportJamStems();
         })
         .withEventListener(BluePrinterWebViewEditor::frontendImportAudioEvent, [owner](juce::var)
         {

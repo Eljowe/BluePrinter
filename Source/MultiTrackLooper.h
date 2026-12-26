@@ -78,6 +78,13 @@ public:
     // if at least one lane contributed audio.
     bool bounceMixTo (juce::AudioBuffer<float>& outBuffer) const;
 
+    // Message-thread per-lane bounce: copies that lane's recorded stereo
+    // audio (exactly its loop length, at its current gain) into `dest`.
+    // Returns false if the lane index is invalid or the lane is empty
+    // (no recorded audio). Unlike bounceMixTo(), a muted lane still copies:
+    // an explicit per-lane bounce/stem export is a deliberate solo action.
+    bool copyLaneAudioTo (int laneIndex, juce::AudioBuffer<float>& dest) const;
+
 private:
     enum class PendingCmd : int
     {

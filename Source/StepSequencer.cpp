@@ -1381,6 +1381,11 @@ bool JamSetStore::saveSet (const JamSetDocument& doc, juce::String& outId, juce:
         barsArr.add (b);
     obj->setProperty ("loopLaneBars", juce::var (barsArr));
 
+    juce::Array<juce::var> laneNamesArr;
+    for (const auto& laneName : doc.loopLaneNames)
+        laneNamesArr.add (laneName);
+    obj->setProperty ("loopLaneNames", juce::var (laneNamesArr));
+
     juce::TemporaryFile tmp (file);
     if (! tmp.getFile().replaceWithText (juce::JSON::toString (juce::var (obj), true))
         || ! tmp.overwriteTargetFileWithTemporary())
@@ -1430,6 +1435,19 @@ bool JamSetStore::loadSet (const juce::String& id, JamSetDocument& outDoc, juce:
         for (int i = 0; i < juce::jmin (4, arr->size()); ++i)
             outDoc.loopLaneBars[static_cast<size_t> (i)] = juce::jlimit (1, 16, static_cast<int> ((*arr)[i]));
     }
+
+    // Backward-compatible: sets saved before custom lane names existed have
+    // no "loopLaneNames" property and keep the defaults above.
+    outDoc.loopLaneNames = { "Bass", "Guitar", "Lead", "Texture" };
+    if (auto* arr = obj->getProperty ("loopLaneNames").getArray())
+    {
+        for (int i = 0; i < juce::jmin (4, arr->size()); ++i)
+        {
+            const auto laneName = (*arr)[i].toString().trim().substring (0, 32);
+            if (laneName.isNotEmpty())
+                outDoc.loopLaneNames[static_cast<size_t> (i)] = laneName;
+        }
+    }
     return true;
 }
 
@@ -1461,8 +1479,9 @@ bool JamSetStore::updateSetMeta (const juce::String& id, const juce::String& nam
         return false;
     }
 
-    // Only metadata fields change; bpm / sequencer / loopLaneBars (and any
-    // other preserved properties on the parsed object) are written back as-is.
+    // Only metadata fields change; bpm / sequencer / loopLaneBars /
+    // loopLaneNames (and any other preserved properties on the parsed
+    // object) are written back as-is.
     if (name.trim().isNotEmpty())
         obj->setProperty ("name", name.trim().substring (0, 64));
     obj->setProperty ("key", key);
