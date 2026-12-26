@@ -51,6 +51,8 @@ target_sources(BluePrinter PRIVATE
     Source/PluginProcessor.cpp
     Source/PluginProcessor_Live.cpp
     Source/PluginProcessor_Jam.cpp
+    Source/PluginProcessor_Song.cpp
+    Source/PluginProcessor_Library.cpp
     Source/PluginEditor.cpp
     Source/WebViewEditor.cpp
     Source/SnippetLibrary.cpp
