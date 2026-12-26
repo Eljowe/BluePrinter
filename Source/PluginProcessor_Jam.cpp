@@ -617,13 +617,13 @@ int BluePrinterAudioProcessor::exportJamStemsToFolder (const juce::File& folder,
 
     if (written <= 0)
     {
-        outError = failures.isNotEmpty()
+        outError = ! failures.isEmpty()
             ? "Could not export Jam stems: " + failures.joinIntoString ("; ")
             : "No active jam loops to export. Record at least one loop lane first.";
         return 0;
     }
 
-    if (failures.isNotEmpty())
+    if (! failures.isEmpty())
         outError = "Some Jam stems failed: " + failures.joinIntoString ("; ");
 
     return written;

@@ -300,6 +300,12 @@ public:
                            bool wantsMidi,
                            bool recordOnCapture);
     bool removeChain (const juce::String& chainId);
+    // Move a chain by delta positions (-1 = earlier, +1 = later; larger
+    // magnitudes move that many places). Returns false for a zero delta,
+    // an unknown id, or a target outside the list. Persists and notifies
+    // pluginChainChanged + jam/live listeners so Studio, Jam Mode and
+    // Stage Mode all pick up the new order.
+    bool moveChain (const juce::String& chainId, int delta);
     bool renameChain (const juce::String& chainId, const juce::String& name);
     // Organisational colour key (see PluginChain::isValidColor); "" clears.
     bool setChainColor (const juce::String& chainId, const juce::String& color);

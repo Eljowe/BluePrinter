@@ -238,6 +238,8 @@ public:
     static constexpr const char* frontendClearPluginQuarantineEvent = "frontendClearPluginQuarantine";
     static constexpr const char* frontendAddChainEvent         = "frontendAddChain";
     static constexpr const char* frontendRemoveChainEvent      = "frontendRemoveChain";
+    // { chain, delta } — delta is in chain positions (-1 earlier, +1 later).
+    static constexpr const char* frontendMoveChainEvent        = "frontendMoveChain";
     static constexpr const char* frontendRenameChainEvent      = "frontendRenameChain";
     static constexpr const char* frontendSetChainInputsEvent   = "frontendSetChainInputs";
     static constexpr const char* frontendSetChainOutputEvent   = "frontendSetChainOutput";
@@ -358,6 +360,7 @@ public:
     // per-chain window bindings and the UI snapshot.
     void handleAddChain (const juce::var& data);
     void handleRemoveChain (const juce::var& data);
+    void handleMoveChain (const juce::var& data);
     void handleRenameChain (const juce::var& data);
     void handleSetChainInputs (const juce::var& data);
     void handleSetChainOutput (const juce::var& data);

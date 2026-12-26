@@ -330,6 +330,8 @@ function ChainPresetMenu({ chain, presets, hasContent, busy }) {
 // passes closure factories so every action carries the chain id.
 function ChainPanel({
   chain,
+  chainIndex = 0,
+  numChains = 1,
   name,
   color,
   inputs,
@@ -463,6 +465,8 @@ function ChainPanel({
     if (trimmed && trimmed !== name) emit(FRONTEND_EVENTS.renameChain, { chain, name: trimmed });
   };
 
+  const moveChain = (delta) => emit(FRONTEND_EVENTS.moveChain, { chain, delta });
+
   const channelCount = Math.min(Math.max(1, Number(inputChannels) || 1), 32);
   const outChannelCount = Math.min(Math.max(1, Number(outputChannels) || 2), 32);
   const outputPairs = [];
@@ -559,6 +563,30 @@ function ChainPanel({
           aria-label="Chain name"
         />
         <div className="fx-strip-head-actions">
+          {numChains > 1 ? (
+            <div className="fx-chain-reorder" role="group" aria-label="Reorder chain">
+              <button
+                type="button"
+                className="icon-btn fx-chain-move-btn"
+                onClick={() => moveChain(-1)}
+                disabled={chainIndex <= 0}
+                title="Move chain earlier"
+                aria-label="Move chain earlier"
+              >
+                ←
+              </button>
+              <button
+                type="button"
+                className="icon-btn fx-chain-move-btn"
+                onClick={() => moveChain(1)}
+                disabled={chainIndex >= numChains - 1}
+                title="Move chain later"
+                aria-label="Move chain later"
+              >
+                →
+              </button>
+            </div>
+          ) : null}
           <ChainPresetMenu
             chain={chain}
             presets={presets}
@@ -956,10 +984,12 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
         <p className="fx-chain-empty">No chains yet. Use <strong>Add chain</strong> to process your signal.</p>
       ) : (
         <div className="fx-chain-panels">
-              {chains.map((chain) => (
+              {chains.map((chain, chainIndex) => (
                 <ChainPanel
                   key={chain.id}
                   chain={chain.id}
+                  chainIndex={chainIndex}
+                  numChains={chains.length}
                   name={chain.name}
                   color={chain.color || ""}
                   inputs={Array.isArray(chain.inputs) ? chain.inputs : [0, 1]}

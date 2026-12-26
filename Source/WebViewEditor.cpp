@@ -1652,6 +1652,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             if (owner != nullptr)
                 owner->handleRemoveChain (data);
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendMoveChainEvent, [owner](juce::var data)
+        {
+            if (owner != nullptr)
+                owner->handleMoveChain (data);
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendRenameChainEvent, [owner](juce::var data)
         {
             if (owner != nullptr)

@@ -8547,6 +8547,20 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
   height: 24px;
 }
 
+.fx-chain-reorder {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.fx-chain-move-btn {
+  width: 22px;
+  height: 24px;
+  font-size: 12px;
+  line-height: 1;
+}
+
 .fx-strip-routing {
   display: flex;
   align-items: center;

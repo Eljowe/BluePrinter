@@ -920,6 +920,48 @@ bool BluePrinterAudioProcessor::removeChain (const juce::String& chainId)
     return true;
 }
 
+bool BluePrinterAudioProcessor::moveChain (const juce::String& chainId, int delta)
+{
+    if (delta == 0)
+        return false;
+
+    {
+        const juce::ScopedLock sl (chainLock);
+
+        int idx = -1;
+        for (int i = 0; i < static_cast<int> (chains.size()); ++i)
+        {
+            if (chains[static_cast<size_t> (i)]->getChainId() == chainId)
+            {
+                idx = i;
+                break;
+            }
+        }
+
+        const int newIdx = idx + delta;
+        if (idx < 0 || newIdx < 0 || newIdx >= static_cast<int> (chains.size()))
+            return false;
+
+        // Reorder the shared_ptrs in place: the audio thread's tryEnter()
+        // snapshot copies this vector on the next block, so it picks up
+        // the new order with no allocation and without ever blocking.
+        auto chain = chains[static_cast<size_t> (idx)];
+        chains.erase (chains.begin() + idx);
+        chains.insert (chains.begin() + newIdx, chain);
+    }
+
+    persistPluginChain();
+    // The Jam instrument strips and the Stage chain strip render the same
+    // chains, so their snapshots must refresh too (see setChainColor).
+    listeners.call ([](Listener& l)
+    {
+        l.pluginChainChanged();
+        l.jamStateChanged();
+        l.liveStateChanged();
+    });
+    return true;
+}
+
 void BluePrinterAudioProcessor::retireChain (std::shared_ptr<PluginChain> chain)
 {
     if (chain == nullptr)

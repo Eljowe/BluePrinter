@@ -340,6 +340,19 @@ void BluePrinterWebViewEditor::handleRemoveChain (const juce::var& data)
     }
 }
 
+void BluePrinterWebViewEditor::handleMoveChain (const juce::var& data)
+{
+    const auto chainId = getStringProp (data, "chain", {});
+    if (chainId.isEmpty())
+        return;
+
+    const int delta = static_cast<int> (data["delta"]);
+    // moveChain persists and notifies pluginChainChanged plus the
+    // jam/live listeners, so Studio, Jam Mode and Stage Mode all
+    // refresh from that one notification — no snapshot emit here.
+    audioProcessor.moveChain (chainId, delta);
+}
+
 void BluePrinterWebViewEditor::handleRenameChain (const juce::var& data)
 {
     const auto chainId = getStringProp (data, "chain", {});

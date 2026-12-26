@@ -227,6 +227,8 @@ export const FRONTEND_EVENTS = {
   // { name?, inputs?: [0..7], wantsMidi?, recordOnCapture? }.
   addChain: "frontendAddChain",
   removeChain: "frontendRemoveChain",
+  // { chain, delta } — delta is in chain positions (-1 earlier, +1 later).
+  moveChain: "frontendMoveChain",
   renameChain: "frontendRenameChain",
   setChainInputs: "frontendSetChainInputs",
   setChainOutput: "frontendSetChainOutput",
