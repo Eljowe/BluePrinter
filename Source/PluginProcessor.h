@@ -821,7 +821,14 @@ public:
     void jamLoopSetGainDb (int laneIndex, float db);
     void jamLoopClear (int laneIndex);
     bool saveJamSet (const juce::String& name, const juce::String& existingId,
+                     const juce::String& key, const juce::String& color,
+                     const juce::String& tags, const juce::String& comments,
+                     bool favourite,
                      juce::String& outId, juce::String& outError);
+    bool updateJamSetMeta (const juce::String& id, const juce::String& name,
+                           const juce::String& key, const juce::String& color,
+                           const juce::String& tags, const juce::String& comments,
+                           bool favourite, juce::String& outError);
     bool loadJamSet (const juce::String& id, juce::String& outError);
     bool deleteJamSet (const juce::String& id);
     bool bounceJamToLibrary (const juce::String& name, juce::String& outError);
@@ -1241,6 +1248,11 @@ private:
     JamSetStore      jamSetStore;
     juce::String     activeJamSetId;
     juce::String     activeJamSetName;
+    juce::String     activeJamSetKey;
+    juce::String     activeJamSetColor;
+    juce::String     activeJamSetTags;
+    juce::String     activeJamSetComments;
+    bool             activeJamSetFavourite = false;
     std::atomic<bool>    jamRunning   { false };
     std::atomic<int64_t> jamSamplePos { 0 };
     struct PendingSeqNote

@@ -303,6 +303,7 @@ public:
     static constexpr const char* frontendJamLoopSetGainDbEvent     = "frontendJamLoopSetGainDb";
     static constexpr const char* frontendJamLoopClearEvent         = "frontendJamLoopClear";
     static constexpr const char* frontendJamSaveSetEvent           = "frontendJamSaveSet";
+    static constexpr const char* frontendJamUpdateSetMetaEvent     = "frontendJamUpdateSetMeta";
     static constexpr const char* frontendJamLoadSetEvent           = "frontendJamLoadSet";
     static constexpr const char* frontendJamDeleteSetEvent         = "frontendJamDeleteSet";
     static constexpr const char* frontendJamBounceToLibraryEvent   = "frontendJamBounceToLibrary";

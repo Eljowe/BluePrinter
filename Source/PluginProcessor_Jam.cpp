@@ -14,6 +14,11 @@ juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
     obj->setProperty ("recordArmedLane", stepSequencer.getRecordArmedLane());
     obj->setProperty ("activeSetId", activeJamSetId);
     obj->setProperty ("activeSetName", activeJamSetName);
+    obj->setProperty ("activeSetKey", activeJamSetKey);
+    obj->setProperty ("activeSetColor", activeJamSetColor);
+    obj->setProperty ("activeSetTags", activeJamSetTags);
+    obj->setProperty ("activeSetComments", activeJamSetComments);
+    obj->setProperty ("activeSetFavourite", activeJamSetFavourite);
     obj->setProperty ("sequencer", stepSequencer.toVar());
     obj->setProperty ("midiLearnAction", midiControllerMap.getLearnAction());
     obj->setProperty ("midiBindings", midiControllerMap.toVar());
@@ -44,6 +49,12 @@ juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
         sObj->setProperty ("id", s.id);
         sObj->setProperty ("name", s.name);
         sObj->setProperty ("bpm", s.bpm);
+        sObj->setProperty ("key", s.key);
+        sObj->setProperty ("color", s.color);
+        sObj->setProperty ("tags", s.tags);
+        sObj->setProperty ("comments", s.comments);
+        sObj->setProperty ("favourite", s.favourite);
+        sObj->setProperty ("updatedAt", s.updatedAt);
         setsArr.add (juce::var (sObj));
     }
     obj->setProperty ("sets", juce::var (setsArr));
@@ -249,6 +260,9 @@ void BluePrinterAudioProcessor::jamLoopClear (int laneIndex)
 }
 
 bool BluePrinterAudioProcessor::saveJamSet (const juce::String& name, const juce::String& existingId,
+                                            const juce::String& key, const juce::String& color,
+                                            const juce::String& tags, const juce::String& comments,
+                                            bool favourite,
                                             juce::String& outId, juce::String& outError)
 {
     if (jamSetStore.getDirectory() == juce::File())
@@ -260,6 +274,11 @@ bool BluePrinterAudioProcessor::saveJamSet (const juce::String& name, const juce
     doc.id = existingId;
     doc.name = name;
     doc.bpm = static_cast<double> (bpm.load (std::memory_order_acquire));
+    doc.key = key;
+    doc.color = color;
+    doc.tags = tags;
+    doc.comments = comments;
+    doc.favourite = favourite;
     doc.sequencerState = stepSequencer.toVar();
     for (int i = 0; i < MultiTrackLooper::maxLanes; ++i)
         doc.loopLaneBars[static_cast<size_t> (i)] = jamLooper.getLaneStatus (i).lengthBars;
@@ -269,6 +288,38 @@ bool BluePrinterAudioProcessor::saveJamSet (const juce::String& name, const juce
 
     activeJamSetId = outId;
     activeJamSetName = doc.name.trim().isNotEmpty() ? doc.name.trim() : outId;
+    activeJamSetKey = key;
+    activeJamSetColor = color;
+    activeJamSetTags = tags;
+    activeJamSetComments = comments;
+    activeJamSetFavourite = favourite;
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::updateJamSetMeta (const juce::String& id, const juce::String& name,
+                                                  const juce::String& key, const juce::String& color,
+                                                  const juce::String& tags, const juce::String& comments,
+                                                  bool favourite, juce::String& outError)
+{
+    if (jamSetStore.getDirectory() == juce::File())
+        jamSetStore.setDirectory (juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                                      .getChildFile ("Retrokielto")
+                                      .getChildFile ("jam-sets"));
+
+    if (! jamSetStore.updateSetMeta (id, name, key, color, tags, comments, favourite, outError))
+        return false;
+
+    if (activeJamSetId.isNotEmpty() && JamSetStore::sanitiseId (id) == JamSetStore::sanitiseId (activeJamSetId))
+    {
+        if (name.trim().isNotEmpty())
+            activeJamSetName = name.trim().substring (0, 64);
+        activeJamSetKey = key;
+        activeJamSetColor = color;
+        activeJamSetTags = tags;
+        activeJamSetComments = comments;
+        activeJamSetFavourite = favourite;
+    }
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
     return true;
 }
@@ -291,6 +342,11 @@ bool BluePrinterAudioProcessor::loadJamSet (const juce::String& id, juce::String
 
     activeJamSetId = doc.id;
     activeJamSetName = doc.name;
+    activeJamSetKey = doc.key;
+    activeJamSetColor = doc.color;
+    activeJamSetTags = doc.tags;
+    activeJamSetComments = doc.comments;
+    activeJamSetFavourite = doc.favourite;
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
     return true;
 }
@@ -308,6 +364,11 @@ bool BluePrinterAudioProcessor::deleteJamSet (const juce::String& id)
     {
         activeJamSetId.clear();
         activeJamSetName.clear();
+        activeJamSetKey.clear();
+        activeJamSetColor.clear();
+        activeJamSetTags.clear();
+        activeJamSetComments.clear();
+        activeJamSetFavourite = false;
     }
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
     return true;

@@ -295,6 +295,7 @@ export const FRONTEND_EVENTS = {
   jamLoopSetGainDb: "frontendJamLoopSetGainDb",
   jamLoopClear: "frontendJamLoopClear",
   jamSaveSet: "frontendJamSaveSet",
+  jamUpdateSetMeta: "frontendJamUpdateSetMeta",
   jamLoadSet: "frontendJamLoadSet",
   jamDeleteSet: "frontendJamDeleteSet",
   jamBounceToLibrary: "frontendJamBounceToLibrary",

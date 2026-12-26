@@ -266,6 +266,12 @@ struct JamSetSummary
     juce::String id;
     juce::String name;
     double       bpm = 124.0;
+    juce::String key;          // e.g. "A minor", "C major"
+    juce::String color;        // palette key ("red", "blue", ...) or ""
+    juce::String tags;         // comma-separated tags, e.g. "acid, 128, live"
+    juce::String comments;     // freeform notes
+    bool         favourite = false;
+    juce::String updatedAt;    // ISO-8601
 };
 
 struct JamSetDocument
@@ -273,6 +279,12 @@ struct JamSetDocument
     juce::String id;
     juce::String name;
     double       bpm = 124.0;
+    juce::String key;
+    juce::String color;
+    juce::String tags;
+    juce::String comments;
+    bool         favourite = false;
+    juce::String updatedAt;    // ISO-8601, set by saveSet/updateSetMeta
     juce::var    sequencerState;
     std::array<int, 4> loopLaneBars { 4, 4, 4, 4 };
 };
@@ -289,6 +301,13 @@ public:
     bool saveSet (const JamSetDocument& doc, juce::String& outId, juce::String& outError) const;
     bool loadSet (const juce::String& id, JamSetDocument& outDoc, juce::String& outError) const;
     bool deleteSet (const juce::String& id) const;
+    // Inline metadata edit: updates only name/key/color/tags/comments/
+    // favourite (+ updatedAt) on disk, preserving bpm, sequencer state and
+    // loopLaneBars. Writes atomically via TemporaryFile.
+    bool updateSetMeta (const juce::String& id, const juce::String& name,
+                        const juce::String& key, const juce::String& color,
+                        const juce::String& tags, const juce::String& comments,
+                        bool favourite, juce::String& outError) const;
 
     static juce::String sanitiseId (const juce::String& raw);
 

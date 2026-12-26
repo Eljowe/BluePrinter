@@ -227,3 +227,163 @@ BP_TEST (StepSequencer_polyphonicChordsAndLiveMidiCapture)
             d4Len = pn.lengthSteps;
     BP_CHECK_EQ (d4Len, 1);
 }
+
+BP_TEST (JamSetStore_richMetadataRoundTripAndBackwardCompat)
+{
+    // Bug 1 regression: the default-constructed store must always resolve to
+    // the real jam-sets folder, never an empty File (sets "disappearing" on
+    // startup when getJamStateSnapshot ran before any lazy directory setup).
+    JamSetStore defaultStore;
+    BP_CHECK (defaultStore.getDirectory() != juce::File());
+    BP_CHECK_EQ (defaultStore.getDirectory().getFileName(), juce::String ("jam-sets"));
+
+    const auto dir = juce::File::getSpecialLocation (juce::File::tempDirectory)
+                         .getChildFile ("bp-jam-set-test-" + juce::Uuid().toString());
+    BP_CHECK (dir.createDirectory());
+    JamSetStore store (dir);
+
+    // --- Save & load with all rich metadata ---------------------------------
+    StepSequencer seq;
+    seq.fillFourOnFloor (0, 0, 36);
+
+    JamSetDocument doc;
+    doc.id = "";
+    doc.name = "Acid Jam";
+    doc.bpm = 132.0;
+    doc.key = "A minor";
+    doc.color = "purple";
+    doc.tags = "acid, 128, live";
+    doc.comments = "Peak-time opener";
+    doc.favourite = true;
+    doc.sequencerState = seq.toVar();
+    doc.loopLaneBars = { 2, 4, 4, 8 };
+
+    juce::String outId, error;
+    BP_CHECK (store.saveSet (doc, outId, error));
+    BP_CHECK_EQ (outId, juce::String ("acid-jam"));
+
+    const auto listed = store.listSets();
+    BP_CHECK_EQ (static_cast<int> (listed.size()), 1);
+    if (! listed.empty())
+    {
+        BP_CHECK_EQ (listed[0].id, juce::String ("acid-jam"));
+        BP_CHECK_EQ (listed[0].key, juce::String ("A minor"));
+        BP_CHECK_EQ (listed[0].color, juce::String ("purple"));
+        BP_CHECK_EQ (listed[0].tags, juce::String ("acid, 128, live"));
+        BP_CHECK_EQ (listed[0].comments, juce::String ("Peak-time opener"));
+        BP_CHECK (listed[0].favourite);
+        BP_CHECK (listed[0].updatedAt.isNotEmpty());
+    }
+
+    JamSetDocument loaded;
+    BP_CHECK (store.loadSet (outId, loaded, error));
+    BP_CHECK_EQ (loaded.id, juce::String ("acid-jam"));
+    BP_CHECK_EQ (loaded.name, juce::String ("Acid Jam"));
+    BP_CHECK_NEAR (loaded.bpm, 132.0, 0.001);
+    BP_CHECK_EQ (loaded.key, juce::String ("A minor"));
+    BP_CHECK_EQ (loaded.color, juce::String ("purple"));
+    BP_CHECK_EQ (loaded.tags, juce::String ("acid, 128, live"));
+    BP_CHECK_EQ (loaded.comments, juce::String ("Peak-time opener"));
+    BP_CHECK (loaded.favourite);
+    BP_CHECK (loaded.updatedAt.isNotEmpty());
+    BP_CHECK_EQ (loaded.loopLaneBars[0], 2);
+    BP_CHECK_EQ (loaded.loopLaneBars[3], 8);
+
+    StepSequencer restoredSeq;
+    restoredSeq.fromVar (loaded.sequencerState);
+    BP_CHECK (restoredSeq.getLaneCopy (0).patterns[0].steps[0].active);
+    BP_CHECK (! restoredSeq.getLaneCopy (0).patterns[0].steps[1].active);
+
+    // --- A second new set with the same name must not overwrite the first ---
+    JamSetDocument second;
+    second.id = "";
+    second.name = "Acid Jam";
+    second.bpm = 140.0;
+    second.comments = "Second take";
+    second.sequencerState = seq.toVar();
+    second.loopLaneBars = { 4, 4, 4, 4 };
+
+    juce::String secondId;
+    BP_CHECK (store.saveSet (second, secondId, error));
+    BP_CHECK_EQ (secondId, juce::String ("acid-jam-2"));
+
+    JamSetDocument loadedFirst, loadedSecond;
+    BP_CHECK (store.loadSet (outId, loadedFirst, error));
+    BP_CHECK (store.loadSet (secondId, loadedSecond, error));
+    BP_CHECK_NEAR (loadedFirst.bpm, 132.0, 0.001);
+    BP_CHECK_EQ (loadedFirst.comments, juce::String ("Peak-time opener"));
+    BP_CHECK_NEAR (loadedSecond.bpm, 140.0, 0.001);
+    BP_CHECK_EQ (loadedSecond.comments, juce::String ("Second take"));
+    BP_CHECK_EQ (static_cast<int> (store.listSets().size()), 2);
+
+    // --- updateSetMeta preserves bpm / sequencer / loopLaneBars -------------
+    BP_CHECK (store.updateSetMeta (outId, "Acid Jam Renamed", "C major", "blue",
+                                   "revised, studio", "Updated notes", false, error));
+
+    JamSetDocument afterMeta;
+    BP_CHECK (store.loadSet (outId, afterMeta, error));
+    BP_CHECK_EQ (afterMeta.name, juce::String ("Acid Jam Renamed"));
+    BP_CHECK_EQ (afterMeta.key, juce::String ("C major"));
+    BP_CHECK_EQ (afterMeta.color, juce::String ("blue"));
+    BP_CHECK_EQ (afterMeta.tags, juce::String ("revised, studio"));
+    BP_CHECK_EQ (afterMeta.comments, juce::String ("Updated notes"));
+    BP_CHECK (! afterMeta.favourite);
+    BP_CHECK (afterMeta.updatedAt.isNotEmpty());
+    BP_CHECK_NEAR (afterMeta.bpm, 132.0, 0.001);
+    BP_CHECK_EQ (afterMeta.loopLaneBars[0], 2);
+    BP_CHECK_EQ (afterMeta.loopLaneBars[3], 8);
+
+    StepSequencer restoredAfterMeta;
+    restoredAfterMeta.fromVar (afterMeta.sequencerState);
+    BP_CHECK (restoredAfterMeta.getLaneCopy (0).patterns[0].steps[0].active);
+    BP_CHECK_EQ (restoredAfterMeta.getLaneCopy (0).patterns[0].steps[0].note, 36);
+
+    // Favourites sort first in listSets.
+    BP_CHECK (store.updateSetMeta (secondId, "Acid Jam", "", "", "", "Second take", true, error));
+    const auto sorted = store.listSets();
+    BP_CHECK_EQ (static_cast<int> (sorted.size()), 2);
+    if (! sorted.empty())
+    {
+        BP_CHECK_EQ (sorted[0].id, secondId);
+        BP_CHECK (sorted[0].favourite);
+    }
+
+    // updateSetMeta on a missing set fails cleanly.
+    juce::String metaError;
+    BP_CHECK (! store.updateSetMeta ("no-such-set", "Nope", "", "", "", "", false, metaError));
+    BP_CHECK (metaError.isNotEmpty());
+
+    // --- Backward-compatible loading of a minimal v1 JSON file --------------
+    const auto legacyFile = dir.getChildFile ("testi.json");
+    BP_CHECK (legacyFile.replaceWithText (
+        "{\"version\":1,\"id\":\"testi\",\"name\":\"Testi\",\"bpm\":120,"
+        "\"loopLaneBars\":[2,2,4,4]}"));
+
+    JamSetDocument legacy;
+    BP_CHECK (store.loadSet ("testi", legacy, error));
+    BP_CHECK_EQ (legacy.name, juce::String ("Testi"));
+    BP_CHECK_NEAR (legacy.bpm, 120.0, 0.001);
+    BP_CHECK (legacy.key.isEmpty());
+    BP_CHECK (legacy.color.isEmpty());
+    BP_CHECK (legacy.tags.isEmpty());
+    BP_CHECK (legacy.comments.isEmpty());
+    BP_CHECK (! legacy.favourite);
+    BP_CHECK (legacy.updatedAt.isNotEmpty()); // falls back to the file mtime
+    BP_CHECK_EQ (legacy.loopLaneBars[0], 2);
+    BP_CHECK_EQ (legacy.loopLaneBars[2], 4);
+
+    bool foundLegacy = false;
+    for (const auto& s : store.listSets())
+    {
+        if (s.id == "testi")
+        {
+            foundLegacy = true;
+            BP_CHECK (s.key.isEmpty());
+            BP_CHECK (! s.favourite);
+            BP_CHECK (s.updatedAt.isNotEmpty());
+        }
+    }
+    BP_CHECK (foundLegacy);
+
+    dir.deleteRecursively();
+}

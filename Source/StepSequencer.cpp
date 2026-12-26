@@ -1069,6 +1069,10 @@ void StepSequencer::fromVar (const juce::var& v)
 JamSetStore::JamSetStore (juce::File directory)
     : folder (std::move (directory))
 {
+    if (folder == juce::File())
+        folder = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                     .getChildFile ("Retrokielto")
+                     .getChildFile ("jam-sets");
 }
 
 juce::String JamSetStore::sanitiseId (const juce::String& raw)
@@ -1122,11 +1126,23 @@ std::vector<JamSetSummary> JamSetStore::listSets() const
                 s.name = s.id;
             const double b = static_cast<double> (obj->getProperty ("bpm"));
             s.bpm = (b >= 20.0 && b <= 300.0) ? b : 124.0;
+            s.key = obj->getProperty ("key").toString();
+            s.color = obj->getProperty ("color").toString();
+            s.tags = obj->getProperty ("tags").toString();
+            s.comments = obj->getProperty ("comments").toString();
+            s.favourite = static_cast<bool> (obj->getProperty ("favourite"));
+            s.updatedAt = obj->getProperty ("updatedAt").toString().trim();
+            if (s.updatedAt.isEmpty())
+                s.updatedAt = f.getLastModificationTime().toISO8601 (true);
             out.push_back (std::move (s));
         }
     }
     std::sort (out.begin(), out.end(), [] (const JamSetSummary& a, const JamSetSummary& b)
     {
+        if (a.favourite != b.favourite)
+            return a.favourite;
+        if (a.updatedAt != b.updatedAt)
+            return a.updatedAt > b.updatedAt;
         return a.name.compareIgnoreCase (b.name) < 0;
     });
     return out;
@@ -1146,9 +1162,22 @@ bool JamSetStore::saveSet (const JamSetDocument& doc, juce::String& outId, juce:
     }
 
     const juce::String cleanName = doc.name.trim().isNotEmpty() ? doc.name.trim().substring (0, 64) : "Jam Set";
-    juce::String id = sanitiseId (doc.id.isNotEmpty() ? doc.id : cleanName);
+    const bool isNewSet = doc.id.trim().isEmpty();
+    juce::String id = sanitiseId (isNewSet ? cleanName : doc.id);
     if (id.isEmpty())
         id = "jam-" + juce::String (juce::Time::currentTimeMillis());
+
+    if (isNewSet)
+    {
+        // Saving as new must never clobber an existing set: suffix -2, -3, ...
+        const juce::String baseId = id;
+        int suffix = 2;
+        while (fileForId (id).existsAsFile())
+        {
+            id = baseId + "-" + juce::String (suffix);
+            ++suffix;
+        }
+    }
 
     const auto file = fileForId (id);
     if (file == juce::File())
@@ -1162,6 +1191,12 @@ bool JamSetStore::saveSet (const JamSetDocument& doc, juce::String& outId, juce:
     obj->setProperty ("id", id);
     obj->setProperty ("name", cleanName);
     obj->setProperty ("bpm", juce::jlimit (20.0, 300.0, doc.bpm));
+    obj->setProperty ("key", doc.key);
+    obj->setProperty ("color", doc.color);
+    obj->setProperty ("tags", doc.tags);
+    obj->setProperty ("comments", doc.comments);
+    obj->setProperty ("favourite", doc.favourite);
+    obj->setProperty ("updatedAt", juce::Time::getCurrentTime().toISO8601 (true));
     obj->setProperty ("sequencer", doc.sequencerState);
     juce::Array<juce::var> barsArr;
     for (int b : doc.loopLaneBars)
@@ -1202,6 +1237,14 @@ bool JamSetStore::loadSet (const juce::String& id, JamSetDocument& outDoc, juce:
         outDoc.name = outDoc.id;
     const double b = static_cast<double> (obj->getProperty ("bpm"));
     outDoc.bpm = (b >= 20.0 && b <= 300.0) ? b : 124.0;
+    outDoc.key = obj->getProperty ("key").toString();
+    outDoc.color = obj->getProperty ("color").toString();
+    outDoc.tags = obj->getProperty ("tags").toString();
+    outDoc.comments = obj->getProperty ("comments").toString();
+    outDoc.favourite = static_cast<bool> (obj->getProperty ("favourite"));
+    outDoc.updatedAt = obj->getProperty ("updatedAt").toString().trim();
+    if (outDoc.updatedAt.isEmpty())
+        outDoc.updatedAt = file.getLastModificationTime().toISO8601 (true);
     outDoc.sequencerState = obj->getProperty ("sequencer");
     outDoc.loopLaneBars = { 4, 4, 4, 4 };
     if (auto* arr = obj->getProperty ("loopLaneBars").getArray())
@@ -1218,4 +1261,46 @@ bool JamSetStore::deleteSet (const juce::String& id) const
     if (! file.existsAsFile())
         return false;
     return file.deleteFile();
+}
+
+bool JamSetStore::updateSetMeta (const juce::String& id, const juce::String& name,
+                                 const juce::String& key, const juce::String& color,
+                                 const juce::String& tags, const juce::String& comments,
+                                 bool favourite, juce::String& outError) const
+{
+    const auto file = fileForId (id);
+    if (! file.existsAsFile())
+    {
+        outError = "Jam set not found.";
+        return false;
+    }
+
+    const auto parsed = juce::JSON::parse (file.loadFileAsString());
+    auto* obj = parsed.getDynamicObject();
+    if (obj == nullptr)
+    {
+        outError = "Jam set file is corrupted.";
+        return false;
+    }
+
+    // Only metadata fields change; bpm / sequencer / loopLaneBars (and any
+    // other preserved properties on the parsed object) are written back as-is.
+    if (name.trim().isNotEmpty())
+        obj->setProperty ("name", name.trim().substring (0, 64));
+    obj->setProperty ("key", key);
+    obj->setProperty ("color", color);
+    obj->setProperty ("tags", tags);
+    obj->setProperty ("comments", comments);
+    obj->setProperty ("favourite", favourite);
+    obj->setProperty ("updatedAt", juce::Time::getCurrentTime().toISO8601 (true));
+
+    juce::TemporaryFile tmp (file);
+    if (! tmp.getFile().replaceWithText (juce::JSON::toString (juce::var (obj), true))
+        || ! tmp.overwriteTargetFileWithTemporary())
+    {
+        outError = "Could not write jam set file.";
+        return false;
+    }
+
+    return true;
 }

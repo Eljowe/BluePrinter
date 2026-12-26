@@ -4,8 +4,10 @@ import { LevelMeter } from "./LevelMeter";
 import { Tuner } from "./Tuner";
 import { IconMoon, IconSun } from "./icons";
 import { JamPianoRoll } from "./JamPianoRoll";
+import { JamSetsDrawer } from "./JamSetsDrawer";
 import { JamSoundFinder } from "./JamSoundFinder";
-import { formatMidiNote } from "./jamConstants";
+import { NOTE_NAMES, ROLL_SCALES, formatMidiNote } from "./jamConstants";
+import { pitchClassFromName } from "../utils";
 
 const PATTERN_LABELS = ["A", "B", "C", "D"];
 const LOOP_STATE_LABELS = ["EMPTY", "ARMED", "REC", "PLAY", "DUB", "STOP"];
@@ -102,8 +104,6 @@ export function JamMode({
   const [stepPage, setStepPage] = useState(0); // 0..3 (16 steps per page)
   const [showLearn, setShowLearn] = useState(false);
   const [showSets, setShowSets] = useState(false);
-  const [setNameDraft, setSetNameDraft] = useState("");
-  const [confirmDeleteSetId, setConfirmDeleteSetId] = useState("");
   const [soundFinderLane, setSoundFinderLane] = useState(null);
   const [soundFinderBank, setSoundFinderBank] = useState(2); // C2–B3 (starts at 36)
   const [pianoRollLane, setPianoRollLane] = useState(null);
@@ -172,6 +172,11 @@ export function JamMode({
   const recordArmedLane = Number(jamState?.recordArmedLane ?? -1);
   const activeSetId = String(jamState?.activeSetId ?? "");
   const activeSetName = String(jamState?.activeSetName ?? "");
+  const activeSetKey = String(jamState?.activeSetKey ?? "");
+  const activeSetColor = String(jamState?.activeSetColor ?? "");
+  const activeSetTags = String(jamState?.activeSetTags ?? "");
+  const activeSetComments = String(jamState?.activeSetComments ?? "");
+  const activeSetFavourite = Boolean(jamState?.activeSetFavourite);
   const learnAction = String(jamState?.midiLearnAction ?? "");
   const bindings = Array.isArray(jamState?.midiBindings) ? jamState.midiBindings : [];
   const chains = Array.isArray(jamState?.chains) ? jamState.chains : [];
@@ -191,6 +196,28 @@ export function JamMode({
   useEffect(() => {
     emit(FRONTEND_EVENTS.getJamState);
   }, []);
+
+  // Follow the loaded Jam Set's key in the Piano Roll: when the active set
+  // (or its key) changes, parse "<root> <scale>" — matching NOTE_NAMES roots
+  // and ROLL_SCALES ids/labels case-insensitively — and sync both selectors.
+  // Flat spellings (Bb, Eb…) fall back to pitchClassFromName, which NOTE_NAMES
+  // (sharps only) lacks.
+  useEffect(() => {
+    if (!activeSetId || !activeSetKey.trim()) return;
+    const match = activeSetKey.trim().match(/^([A-Ga-g][#b]?)\s+(.+)$/);
+    if (!match) return;
+    const rootToken = match[1];
+    let rootPc = NOTE_NAMES.findIndex((name) => name.toLowerCase() === rootToken.toLowerCase());
+    if (rootPc < 0) rootPc = pitchClassFromName(rootToken);
+    if (rootPc < 0) return;
+    const normalizeScaleToken = (value) => value.trim().toLowerCase().replace(/[\s_-]+/g, " ");
+    const scaleToken = normalizeScaleToken(match[2]);
+    const scale = ROLL_SCALES.find((s) =>
+      normalizeScaleToken(s.id) === scaleToken
+      || normalizeScaleToken(s.label) === scaleToken);
+    setRollRootPc(rootPc);
+    if (scale) setRollScaleId(scale.id);
+  }, [activeSetId, activeSetKey]);
 
   useEffect(() => {
     const onKey = (e) => {
@@ -240,6 +267,11 @@ export function JamMode({
   };
 
   const bpmDisplay = Math.round(Number(transport?.bpm ?? 124));
+  const rollRootName = NOTE_NAMES[rollRootPc] ?? "C";
+  const currentRollScale = ROLL_SCALES.find((s) => s.id === rollScaleId);
+  const currentKeyLabel = currentRollScale && currentRollScale.id !== "off"
+    ? `${rollRootName} ${currentRollScale.label}`
+    : rollRootName;
   const pageStart = stepPage * 16;
 
   return (
@@ -410,75 +442,18 @@ export function JamMode({
       <div className="jam-body">
         {/* Optional Jam Sets Drawer */}
         {showSets ? (
-          <section className="stage-band jam-sets-band" aria-label="Jam Sets">
-            <div className="bp-section-head stage-band-head">
-              <span className="section-index" aria-hidden="true">00</span>
-              <h2 className="bp-section-title">Jam Sets</h2>
-            </div>
-            <div className="stage-rig-save-row">
-              <input
-                type="text"
-                placeholder={activeSetName ? `Set name (default: ${activeSetName})` : "New Jam Set name…"}
-                value={setNameDraft}
-                onChange={(e) => setSetNameDraft(e.target.value)}
-                maxLength={64}
-              />
-              <button
-                type="button"
-                className="btn btn-primary btn-sm"
-                onClick={() => {
-                  const name = setNameDraft.trim() || activeSetName || "Jam Set";
-                  emit(FRONTEND_EVENTS.jamSaveSet, { name, id: activeSetId });
-                  setSetNameDraft("");
-                }}
-              >
-                Save Set
-              </button>
-            </div>
-            {sets.length > 0 ? (
-              <div className="stage-rig-list">
-                {sets.map((s) => (
-                  <div key={s.id} className={`stage-rig-item ${s.id === activeSetId ? "is-active" : ""}`}>
-                    <span className="stage-rig-item-label">
-                      <strong>{s.name}</strong>
-                      <span className="stage-rig-item-counts">{Math.round(s.bpm)} BPM</span>
-                    </span>
-                    <span className="stage-rig-item-actions">
-                      <button
-                        type="button"
-                        className="stage-mini-btn"
-                        onClick={() => emit(FRONTEND_EVENTS.jamLoadSet, { id: s.id })}
-                      >
-                        Load
-                      </button>
-                      {confirmDeleteSetId === s.id ? (
-                        <button
-                          type="button"
-                          className="stage-mini-btn is-danger is-confirm"
-                          onClick={() => {
-                            setConfirmDeleteSetId("");
-                            emit(FRONTEND_EVENTS.jamDeleteSet, { id: s.id });
-                          }}
-                        >
-                          Confirm?
-                        </button>
-                      ) : (
-                        <button
-                          type="button"
-                          className="stage-mini-btn is-danger"
-                          onClick={() => setConfirmDeleteSetId(s.id)}
-                        >
-                          Delete
-                        </button>
-                      )}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <p className="stage-empty-hint">No saved Jam Sets yet.</p>
-            )}
-          </section>
+          <JamSetsDrawer
+            sets={sets}
+            activeSetId={activeSetId}
+            activeSetName={activeSetName}
+            activeSetKey={activeSetKey}
+            activeSetColor={activeSetColor}
+            activeSetTags={activeSetTags}
+            activeSetComments={activeSetComments}
+            activeSetFavourite={activeSetFavourite}
+            bpm={bpmDisplay}
+            currentKeyLabel={currentKeyLabel}
+          />
         ) : null}
 
         {/* 01 · Instruments (Unified with FX Chains) */}

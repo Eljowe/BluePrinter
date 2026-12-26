@@ -1016,12 +1016,37 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             {
                 juce::String outId, outErr;
                 if (processor.saveJamSet (obj->getProperty ("name").toString(),
-                                          obj->getProperty ("id").toString(), outId, outErr))
+                                          obj->getProperty ("id").toString(),
+                                          obj->getProperty ("key").toString(),
+                                          obj->getProperty ("color").toString(),
+                                          obj->getProperty ("tags").toString(),
+                                          obj->getProperty ("comments").toString(),
+                                          static_cast<bool> (obj->getProperty ("favourite")),
+                                          outId, outErr))
                 {
                     if (owner != nullptr)
                         owner->sendNotification ("Saved Jam Set.", "info");
                 }
                 else if (owner != nullptr && outErr.isNotEmpty())
+                {
+                    owner->sendNotification (outErr, "error");
+                }
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamUpdateSetMetaEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                juce::String outErr;
+                if (! processor.updateJamSetMeta (obj->getProperty ("id").toString(),
+                                                 obj->getProperty ("name").toString(),
+                                                 obj->getProperty ("key").toString(),
+                                                 obj->getProperty ("color").toString(),
+                                                 obj->getProperty ("tags").toString(),
+                                                 obj->getProperty ("comments").toString(),
+                                                 static_cast<bool> (obj->getProperty ("favourite")),
+                                                 outErr)
+                    && owner != nullptr && outErr.isNotEmpty())
                 {
                     owner->sendNotification (outErr, "error");
                 }
