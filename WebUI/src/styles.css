@@ -7616,7 +7616,15 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
   align-items: center;
   justify-content: space-between;
   gap: 14px;
-  padding: 8px 16px;
+  /* One uniform 54px bar for Studio, Jam and Stage (border-box, so the
+     2px bottom border + 3px top accent sit inside the 54px). Vertical
+     padding is 0: the tallest contents (.console-monitor's 34px readout
+     grid, 26px knobs, 24px logo, 26px header tools) centre cleanly
+     inside 54px with no overflow or clipping. */
+  height: 54px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 0 16px;
   background: var(--panel);
   border-bottom: 2px solid var(--line);
   flex-shrink: 0;
@@ -7963,7 +7971,10 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
 
 /* Compact workstation sizing so partial windows (1060x720) never overflow */
 .daw-topbar {
-  padding: 6px 12px;
+  height: 54px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 0 16px;
   gap: 8px;
 }
 
@@ -8270,7 +8281,10 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
 /* Guarantee zero Top Console Bar collisions at 960px & clean sync-strip wrap
    when the Library rail is dragged wide. */
 .daw-topbar {
-  padding: 5px 10px;
+  height: 54px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 0 16px;
   gap: 6px;
 }
 
@@ -8400,6 +8414,86 @@ select:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .fx-chain-panel.is-muted {
   opacity: 0.72;
+}
+
+/* Per-chain organisational colour (set from the dot in .fx-strip-head).
+   --chain-accent / --chain-accent-soft are set inline from
+   SNIPPET_COLORS; the soft tint mixes into the panel/header surfaces so
+   it follows both themes instead of using the pastel wash raw. */
+.fx-chain-panel.has-chain-color {
+  border-left: 3px solid var(--chain-accent);
+}
+
+.fx-chain-panel.has-chain-color .fx-strip-head {
+  background: color-mix(in srgb, var(--chain-accent) 14%, var(--panel-2));
+}
+
+.fx-chain-color-wrap {
+  position: relative;
+  display: flex;
+  flex-shrink: 0;
+}
+
+.fx-chain-color-dot {
+  width: 14px;
+  height: 14px;
+  padding: 0;
+  border: 1px dashed var(--ink-3);
+  background: transparent;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fx-chain-color-dot.has-color {
+  border: 1px solid var(--line);
+}
+
+.fx-chain-color-dot:hover {
+  outline: 2px solid var(--ink-3);
+  outline-offset: 1px;
+}
+
+.fx-chain-color-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  z-index: 30;
+  display: flex;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: var(--shadow-hard-sm, 2px 2px 0 var(--line));
+}
+
+.fx-chain-color-swatch {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 2px solid var(--line);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.fx-chain-color-swatch:hover {
+  outline: 2px solid var(--ink-3);
+  outline-offset: 1px;
+}
+
+.fx-chain-color-swatch.is-active {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.fx-chain-color-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-style: dashed;
+  background: var(--panel-2);
+  color: var(--ink-3);
+  font-size: 0.7rem;
+  line-height: 1;
 }
 
 .fx-strip-head {

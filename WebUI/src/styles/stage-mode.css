@@ -57,6 +57,12 @@
 }
 
 .stage-topbar {
+  /* Same uniform 54px bar as Studio/Jam (.daw-topbar) — no padding or
+     height override here, so switching workspaces never jumps. */
+  height: 54px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 0 16px;
   gap: 10px;
 }
 
@@ -462,6 +468,10 @@
   background: var(--accent-dim);
 }
 
+.stage-stomp-pad.has-chain-color {
+  border-left: 3px solid var(--chain-accent);
+}
+
 .stage-stomp-ind {
   width: 8px;
   height: 8px;
@@ -492,6 +502,26 @@
 
 .stage-chain-strip.is-muted {
   opacity: 0.6;
+}
+
+/* Per-chain organisational colour (inline --chain-accent from
+   SNIPPET_COLORS): a crisp left accent so chains match Studio at a glance. */
+.stage-chain-strip.has-chain-color {
+  border-left: 3px solid var(--chain-accent);
+}
+
+.stage-chain-name-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.stage-chain-color-dot {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .stage-chain-strip-head {

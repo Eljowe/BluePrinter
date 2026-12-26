@@ -997,6 +997,29 @@ bool BluePrinterAudioProcessor::renameChain (const juce::String& chainId, const 
     return false;
 }
 
+bool BluePrinterAudioProcessor::setChainColor (const juce::String& chainId, const juce::String& color)
+{
+    const auto cleaned = color.trim();
+    if (! PluginChain::isValidColor (cleaned))
+        return false;
+
+    if (auto* chain = getChainById (chainId))
+    {
+        chain->setColor (cleaned);
+        persistPluginChain();
+        // The Jam instrument strips and the Stage chain strip render the
+        // same chains, so their snapshots must refresh too.
+        listeners.call ([](Listener& l)
+        {
+            l.pluginChainChanged();
+            l.jamStateChanged();
+            l.liveStateChanged();
+        });
+        return true;
+    }
+    return false;
+}
+
 bool BluePrinterAudioProcessor::setChainInputs (const juce::String& chainId, uint32_t mask)
 {
     if (auto* chain = getChainById (chainId))

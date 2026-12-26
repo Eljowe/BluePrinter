@@ -209,10 +209,11 @@ void BluePrinterWebViewEditor::emitVst3ChainSnapshot()
     obj->setProperty ("outputChannels", audioProcessor.getTotalNumOutputChannels());
 
     // Every chain. The shape of each chain's state is what
-    // PluginChain::getChainState emits — { id, name, inputs, wantsMidi,
-    // recordOnCapture, volume, muted, midiChannels, slots: [{ path,
-    // bypassed, name }] } — so the frontend can render an arbitrary
-    // number of panels.
+    // PluginChain::getChainState emits — { id, name, color, inputs,
+    // wantsMidi, recordOnCapture, volume, muted, midiChannels,
+    // slots: [{ path, bypassed, name }] } — so the frontend can render
+    // an arbitrary number of panels. ("color" rides getChainState, so
+    // it is in every snapshot and in the persisted bundle alike.)
     juce::Array<juce::var> chainsArray;
     for (auto& chain : audioProcessor.getChains())
         chainsArray.add (chain->getChainState());
@@ -411,6 +412,16 @@ void BluePrinterWebViewEditor::handleSetChainMonitorMute (const juce::var& data)
     const bool muted = static_cast<bool> (data["muted"]);
     if (chainId.isNotEmpty())
         audioProcessor.setChainMonitorMute (chainId, muted);
+}
+
+void BluePrinterWebViewEditor::handleSetChainColor (const juce::var& data)
+{
+    const auto chainId = getStringProp (data, "chain", {});
+    // "" is a valid value here (clear the colour), unlike the name in
+    // handleRenameChain, so only the chain id is required.
+    const auto color = getStringProp (data, "color", {});
+    if (chainId.isNotEmpty() && audioProcessor.setChainColor (chainId, color))
+        emitVst3ChainSnapshot();
 }
 
 void BluePrinterWebViewEditor::handleSetChainMidiChannels (const juce::var& data)

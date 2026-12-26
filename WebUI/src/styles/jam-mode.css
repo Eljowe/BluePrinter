@@ -11,6 +11,15 @@
   color: var(--ink);
 }
 
+.jam-topbar {
+  /* Same uniform 54px bar as Studio/Stage (.daw-topbar) — no padding or
+     height override here, so switching workspaces never jumps. */
+  height: 54px;
+  min-height: 54px;
+  box-sizing: border-box;
+  padding: 0 16px;
+}
+
 .jam-clock-bar {
   display: flex;
   align-items: center;
@@ -108,6 +117,31 @@
 
 .jam-inst-strip.is-muted {
   opacity: 0.62;
+}
+
+/* Per-chain organisational colour (inline --chain-accent from
+   SNIPPET_COLORS): crisp left accent + dot, matching Studio FX Chains. */
+.jam-inst-strip.has-chain-color {
+  border-left: 3px solid var(--chain-accent);
+}
+
+.jam-inst-strip.has-chain-color .jam-inst-head {
+  background: color-mix(in srgb, var(--chain-accent) 12%, var(--panel));
+}
+
+.jam-inst-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.jam-chain-color-dot,
+.jam-lane-color-dot {
+  width: 10px;
+  height: 10px;
+  border: 1px solid var(--line);
+  flex-shrink: 0;
 }
 
 .jam-inst-head {

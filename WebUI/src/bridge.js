@@ -240,6 +240,9 @@ export const FRONTEND_EVENTS = {
   setChainMonitorSolo: "frontendSetChainMonitorSolo",
   setChainMonitorMute: "frontendSetChainMonitorMute",
   setChainMidiChannels: "frontendSetChainMidiChannels",
+  // Organisational colour for a chain: { chain, color } where color is
+  // one of the 8 palette keys or "" to clear.
+  setChainColor: "frontendSetChainColor",
   // Named chain presets (0033): save { chain, name, overwrite }, load
   // { chain, file }, rename { file, name, overwrite }, delete { file }.
   // `file` is the preset's stable id (a sanitised file stem); the list

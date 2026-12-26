@@ -16,7 +16,7 @@ ChainStatePersistence::ChainStatePersistence (Deps depsToUse)
 // Format:
 //   {
 //     "chains": [
-//       { "id": "chain0", "name": "...", "inputs": [0, 1],
+//       { "id": "chain0", "name": "...", "color": "blue", "inputs": [0, 1],
 //         "recordOnCapture": true, "wantsMidi": true, "slots": [...] },
 //       ...
 //     ],

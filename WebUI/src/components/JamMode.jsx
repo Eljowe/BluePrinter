@@ -7,7 +7,7 @@ import { JamPianoRoll, clampJamPopoverPosition } from "./JamPianoRoll";
 import { JamSetsDrawer } from "./JamSetsDrawer";
 import { JamSoundFinder } from "./JamSoundFinder";
 import { NOTE_NAMES, ROLL_SCALES, formatMidiNote } from "./jamConstants";
-import { pitchClassFromName } from "../utils";
+import { pitchClassFromName, snippetColor } from "../utils";
 
 const PATTERN_LABELS = ["A", "B", "C", "D"];
 const LOOP_STATE_LABELS = ["EMPTY", "ARMED", "REC", "PLAY", "DUB", "STOP"];
@@ -527,10 +527,25 @@ export function JamMode({
               {chains.map((c) => {
                 const lvl = chainLevels.get(c.id);
                 const meterPct = Math.min(100, Math.round(Math.sqrt(Number(lvl?.level ?? 0)) * 100));
+                const chainColor = snippetColor(c.color);
                 return (
-                  <div key={c.id} className={`jam-inst-strip ${c.muted ? "is-muted" : ""}`}>
+                  <div
+                    key={c.id}
+                    className={`jam-inst-strip ${c.muted ? "is-muted" : ""} ${chainColor ? "has-chain-color" : ""}`}
+                    style={chainColor ? { "--chain-accent": chainColor.main, "--chain-accent-soft": chainColor.soft } : undefined}
+                  >
                     <div className="jam-inst-head">
-                      <span className="stage-chain-name">{c.name}</span>
+                      <span className="jam-inst-name">
+                        {chainColor ? (
+                          <span
+                            className="jam-chain-color-dot"
+                            style={{ background: chainColor.main }}
+                            title={`${c.name}: ${chainColor.label}`}
+                            aria-hidden="true"
+                          />
+                        ) : null}
+                        <span className="stage-chain-name">{c.name}</span>
+                      </span>
                       <span className="stage-chain-flags">{c.wantsMidi ? "MIDI" : "AUDIO"}</span>
                     </div>
                     <div className="stage-chain-meter-track">
@@ -637,6 +652,10 @@ export function JamMode({
               const rollOpen = pianoRollLane === laneIdx;
               const isRecArmed = recordArmedLane === laneIdx;
               const polyNotes = Array.isArray(pat.polyNotes) ? pat.polyNotes : [];
+              const targetChain = lane.targetKind === "chain"
+                ? chains.find((ch) => ch.id === lane.targetChainId)
+                : null;
+              const targetColor = snippetColor(targetChain?.color);
 
               return (
                 <div key={laneIdx} className={`jam-seq-lane-wrap ${lane.muted ? "is-muted" : ""}`}>
@@ -653,6 +672,15 @@ export function JamMode({
                       >
                         {lane.muted ? "M" : "ON"}
                       </button>
+
+                      {targetColor ? (
+                        <span
+                          className="jam-lane-color-dot"
+                          style={{ background: targetColor.main }}
+                          title={`${targetChain.name}: ${targetColor.label}`}
+                          aria-hidden="true"
+                        />
+                      ) : null}
 
                       <LaneNameInput
                         value={lane.name}

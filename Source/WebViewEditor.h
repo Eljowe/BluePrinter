@@ -248,6 +248,8 @@ public:
     static constexpr const char* frontendSetChainMonitorSoloEvent = "frontendSetChainMonitorSolo";
     static constexpr const char* frontendSetChainMonitorMuteEvent = "frontendSetChainMonitorMute";
     static constexpr const char* frontendSetChainMidiChannelsEvent = "frontendSetChainMidiChannels";
+    // { chain, color } — organisational colour key or "" to clear.
+    static constexpr const char* frontendSetChainColorEvent = "frontendSetChainColor";
     // Named chain presets (0033): save { chain, name, overwrite }, load
     // { chain, file }, rename { file, name, overwrite }, delete { file }.
     static constexpr const char* frontendSaveChainPresetEvent   = "frontendSaveChainPreset";
@@ -363,6 +365,7 @@ public:
     // { enabled } — standalone maximise/restore (0060).
     void handleSetMaximised (const juce::var& data);
     void handleSetChainMidiChannels (const juce::var& data);
+    void handleSetChainColor (const juce::var& data);
     // Named chain presets (0033).
     void handleSaveChainPreset (const juce::var& data);
     void handleLoadChainPreset (const juce::var& data);

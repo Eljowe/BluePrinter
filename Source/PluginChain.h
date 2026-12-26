@@ -105,6 +105,25 @@ public:
     const juce::String& getName() const { return name; }
     void setName (const juce::String& newName) { name = newName; }
 
+    // Organisational colour key shown as an accent in the chain panel
+    // (and the Jam/Stage chain strips). One of the 8 palette keys the
+    // snippet tags use, or "" for no colour. Message-thread only, like
+    // name above; invalid keys coerce to "" so a hand-edited or legacy
+    // state can never inject an off-palette value.
+    static bool isValidColor (const juce::String& key)
+    {
+        return key.isEmpty()
+            || key == "red" || key == "orange" || key == "yellow"
+            || key == "green" || key == "teal" || key == "blue"
+            || key == "purple" || key == "pink";
+    }
+    const juce::String& getColor() const { return color; }
+    void setColor (const juce::String& newColor)
+    {
+        const auto cleaned = newColor.trim();
+        color = isValidColor (cleaned) ? cleaned : juce::String();
+    }
+
     // Which input channels feed this chain (ChainInputBits mask).
     // Bit N selects input channel N (0..31). Set on the message thread,
     // read on the audio thread.
@@ -514,6 +533,7 @@ private:
     // filter (audio-thread reads).
     juce::String chainId;
     juce::String name;
+    juce::String color;
     std::atomic<uint32_t> inputMask { ChainInputBoth };
     std::atomic<int>      outputChannelOffset { 0 };
     std::atomic<bool>     recordOnCapture { true };

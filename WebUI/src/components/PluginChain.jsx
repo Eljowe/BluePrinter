@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { FRONTEND_EVENTS, emit } from "../bridge";
+import { SNIPPET_COLORS, snippetColor } from "../utils";
 import { LevelMeter } from "./LevelMeter";
 import { Knob } from "./controls";
 import {
@@ -330,6 +331,7 @@ function ChainPresetMenu({ chain, presets, hasContent, busy }) {
 function ChainPanel({
   chain,
   name,
+  color,
   inputs,
   outputChannelOffset,
   wantsMidi,
@@ -370,6 +372,9 @@ function ChainPanel({
   const [mutedDraft, setMutedDraft] = useState(muted);
   const [soloDraft, setSoloDraft] = useState(monitorSolo);
   const [monitorMutedDraft, setMonitorMutedDraft] = useState(monitorMuted);
+  const [colorDraft, setColorDraft] = useState(color || "");
+  const [showColorPicker, setShowColorPicker] = useState(false);
+  const colorPopRef = useRef(null);
 
   // Keep the drafts in sync when the backend pushes a snapshot, unless
   // the user is actively interacting.
@@ -388,6 +393,26 @@ function ChainPanel({
   useEffect(() => {
     setMonitorMutedDraft(monitorMuted);
   }, [monitorMuted]);
+  useEffect(() => {
+    setColorDraft(color || "");
+  }, [color]);
+
+  // Close the colour popover on an outside pointerdown (capture phase).
+  useEffect(() => {
+    if (!showColorPicker) return undefined;
+    const onPointerDown = (e) => {
+      if (!colorPopRef.current?.contains(e.target)) setShowColorPicker(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () => document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [showColorPicker]);
+
+  const pickColor = (next) => {
+    setColorDraft(next);
+    setShowColorPicker(false);
+    emit(FRONTEND_EVENTS.setChainColor, { chain, color: next });
+  };
+  const chainColor = snippetColor(colorDraft);
 
   const toggleMidi = (enabled) => emit(FRONTEND_EVENTS.setVst3MidiPass, { chain, enabled });
   const toggleRecord = (enabled) => emit(FRONTEND_EVENTS.setChainRecord, { chain, enabled });
@@ -474,9 +499,52 @@ function ChainPanel({
   const latencyMs = Number(levels?.latencyMs);
   const latencySamples = Number(levels?.latencySamples);
   return (
-    <div className={`fx-chain-panel ${mutedDraft ? "is-muted" : ""} ${soloDraft ? "is-solo" : ""}`.trim()} data-chain={chain}>
-      {/* Row 1: Identity bar — inline name, presets, add plugin, remove chain */}
+    <div
+      className={`fx-chain-panel ${mutedDraft ? "is-muted" : ""} ${soloDraft ? "is-solo" : ""} ${chainColor ? "has-chain-color" : ""}`.trim()}
+      data-chain={chain}
+      style={chainColor ? { "--chain-accent": chainColor.main, "--chain-accent-soft": chainColor.soft } : undefined}
+    >
+      {/* Row 1: Identity bar — colour dot, inline name, presets, add plugin, remove chain */}
       <header className="fx-strip-head">
+        <div className="fx-chain-color-wrap" ref={colorPopRef}>
+          <button
+            type="button"
+            className={`fx-chain-color-dot ${chainColor ? "has-color" : ""}`}
+            style={chainColor ? { background: chainColor.main } : undefined}
+            onClick={() => setShowColorPicker((v) => !v)}
+            onKeyDown={(e) => { if (e.key === "Escape") setShowColorPicker(false); }}
+            title={chainColor ? `Chain colour: ${chainColor.label} — click to change` : "Set chain colour"}
+            aria-label={chainColor ? `Chain colour ${chainColor.label}` : "Set chain colour"}
+            aria-haspopup="true"
+            aria-expanded={showColorPicker}
+          />
+          {showColorPicker ? (
+            <div className="fx-chain-color-popover" role="group" aria-label="Chain colour">
+              {SNIPPET_COLORS.map((c) => (
+                <button
+                  key={c.key}
+                  type="button"
+                  className={`fx-chain-color-swatch ${colorDraft === c.key ? "is-active" : ""}`}
+                  style={{ background: c.main }}
+                  onClick={() => pickColor(c.key)}
+                  title={`${c.label} colour`}
+                  aria-label={`${c.label} colour`}
+                  aria-pressed={colorDraft === c.key}
+                />
+              ))}
+              <button
+                type="button"
+                className={`fx-chain-color-swatch fx-chain-color-clear ${!colorDraft ? "is-active" : ""}`}
+                onClick={() => pickColor("")}
+                title="No colour"
+                aria-label="No colour"
+                aria-pressed={!colorDraft}
+              >
+                ×
+              </button>
+            </div>
+          ) : null}
+        </div>
         <input
           type="text"
           className="fx-chain-name"
@@ -762,7 +830,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
   //     folder: "C:\\Program Files\\Common Files\\VST3",
   //     inputChannels: 4,
   //     chains: [
-  //       { id, name, inputs: [0,1], wantsMidi, recordOnCapture,
+  //       { id, name, color, inputs: [0,1], wantsMidi, recordOnCapture,
   //         volume, muted, midiChannels: [1..16],
   //         slots: [{ path, bypassed, name }] },
   //       ...
@@ -893,6 +961,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
                   key={chain.id}
                   chain={chain.id}
                   name={chain.name}
+                  color={chain.color || ""}
                   inputs={Array.isArray(chain.inputs) ? chain.inputs : [0, 1]}
                   outputChannelOffset={Number(chain.outputChannelOffset) || 0}
                   wantsMidi={chain.wantsMidi !== false}

@@ -301,6 +301,8 @@ public:
                            bool recordOnCapture);
     bool removeChain (const juce::String& chainId);
     bool renameChain (const juce::String& chainId, const juce::String& name);
+    // Organisational colour key (see PluginChain::isValidColor); "" clears.
+    bool setChainColor (const juce::String& chainId, const juce::String& color);
     bool setChainInputs (const juce::String& chainId, uint32_t mask);
     bool setChainOutput (const juce::String& chainId, int outputOffset);
     bool setChainRecordOnCapture (const juce::String& chainId, bool enabled);

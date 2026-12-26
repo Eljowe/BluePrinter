@@ -884,6 +884,7 @@ juce::var PluginChain::getChainState() const
     // in without a format break; MIDI channels are 1-based.
     obj->setProperty ("id", chainId);
     obj->setProperty ("name", name);
+    obj->setProperty ("color", color);
     juce::Array<juce::var> inputArray;
     const uint32_t mask = inputMask.load (std::memory_order_acquire);
     for (int ch = 0; ch < ChainRouting::maxBusChannels; ++ch)
@@ -944,6 +945,11 @@ void PluginChain::setChainState (const juce::var& state, juce::String& outError)
         chainId = obj->getProperty ("id").toString();
     if (obj->hasProperty ("name"))
         name = obj->getProperty ("name").toString();
+    // Absent in states saved before chain colours existed: default "".
+    if (obj->hasProperty ("color"))
+        setColor (obj->getProperty ("color").toString());
+    else
+        color.clear();
     if (obj->hasProperty ("inputs"))
     {
         if (auto* inputArray = obj->getProperty ("inputs").getArray())

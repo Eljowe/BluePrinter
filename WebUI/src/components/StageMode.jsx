@@ -3,6 +3,7 @@ import { emit, FRONTEND_EVENTS } from "../bridge";
 import { LevelMeter } from "./LevelMeter";
 import { Tuner } from "./Tuner";
 import { IconMoon, IconSun } from "./icons";
+import { snippetColor } from "../utils";
 
 const MAX_SCENES = 8;
 const MAX_STOMPBOXES = 8;
@@ -641,12 +642,16 @@ export function StageMode({
 
               {stompboxes.length > 0 ? (
                 <div className="stage-stomp-row">
-                  {stompboxes.map((st, idx) => (
+                  {stompboxes.map((st, idx) => {
+                    const stompChain = chains.find((c) => c.id === st.chainId);
+                    const stompColor = snippetColor(stompChain?.color);
+                    return (
                     <div
                       key={idx}
                       role="button"
                       tabIndex={0}
-                      className={`stage-stomp-pad ${st.active ? "is-on" : ""}`}
+                      className={`stage-stomp-pad ${st.active ? "is-on" : ""} ${stompColor ? "has-chain-color" : ""}`}
+                      style={stompColor ? { "--chain-accent": stompColor.main, "--chain-accent-soft": stompColor.soft } : undefined}
                       onClick={() => emit(FRONTEND_EVENTS.liveToggleStompbox, { index: idx })}
                       onKeyDown={(e) => {
                         if (e.key === "Enter" || e.key === " ") {
@@ -656,6 +661,14 @@ export function StageMode({
                       }}
                     >
                       <span className={`stage-stomp-ind ${st.active ? "is-on" : ""}`} aria-hidden="true" />
+                      {stompColor ? (
+                        <span
+                          className="stage-chain-color-dot"
+                          style={{ background: stompColor.main }}
+                          title={`${stompChain.name}: ${stompColor.label}`}
+                          aria-hidden="true"
+                        />
+                      ) : null}
                       <span className="stage-stomp-label">{st.label || `Stomp ${idx + 1}`}</span>
                       <MidiLearnPill action={`stomp:${idx}`} bindings={bindings} learnAction={learnAction} editMode={editMode} />
                       {editMode ? (
@@ -672,7 +685,8 @@ export function StageMode({
                         </button>
                       ) : null}
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : null}
 
@@ -741,10 +755,25 @@ export function StageMode({
                   const lvl = chainLevels.get(c.id);
                   const meterPct = Math.min(100, Math.round(Math.sqrt(Number(lvl?.level ?? 0)) * 100));
                   const live = !c.inputMuted && !c.muted;
+                  const chainColor = snippetColor(c.color);
                   return (
-                    <div key={c.id} className={`stage-chain-strip ${live ? "is-live" : "is-muted"}`}>
+                    <div
+                      key={c.id}
+                      className={`stage-chain-strip ${live ? "is-live" : "is-muted"} ${chainColor ? "has-chain-color" : ""}`}
+                      style={chainColor ? { "--chain-accent": chainColor.main, "--chain-accent-soft": chainColor.soft } : undefined}
+                    >
                       <div className="stage-chain-strip-head">
-                        <span className="stage-chain-name">{c.name}</span>
+                        <span className="stage-chain-name-wrap">
+                          {chainColor ? (
+                            <span
+                              className="stage-chain-color-dot"
+                              style={{ background: chainColor.main }}
+                              title={`${c.name}: ${chainColor.label}`}
+                              aria-hidden="true"
+                            />
+                          ) : null}
+                          <span className="stage-chain-name">{c.name}</span>
+                        </span>
                         <span className="stage-chain-flags">
                           {c.muted ? "MUTED" : (c.inputMuted ? "TRAILS" : "ON")}
                           {c.wantsMidi ? " · MIDI" : ""}

@@ -68,6 +68,7 @@ juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
             auto* cObj = new juce::DynamicObject();
             cObj->setProperty ("id", ch->getChainId());
             cObj->setProperty ("name", ch->getName());
+            cObj->setProperty ("color", ch->getColor());
             cObj->setProperty ("muted", ch->isMuted());
             cObj->setProperty ("inputMuted", ch->isInputMuted());
             cObj->setProperty ("wantsMidi", ch->wantsMidiPass());
