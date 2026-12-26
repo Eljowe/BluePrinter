@@ -65,23 +65,24 @@ channel width:**
 | **Hardware Drum Machines / Sync** | Outbound MIDI Clock (Start/Stop/24 PPQN) + Outbound Program Change | Lock-free `MidiSendQueue` sends PC before Start so patterns launch on beat 1. |
 | **DAW Hosts** | VST3 (Win/macOS/Linux), AU (macOS) | Independent in/out bus negotiation works in Ableton, Reaper, Logic, Cubase, FL Studio, Studio One. |
 
-## 3. Remaining Compatibility Roadmap (Future Tickets)
+## 3. Recently Completed Compatibility Upgrades & Remaining Roadmap
 
-To make BluePrinter 100% universal across every remaining edge-case setup:
-
+### Implemented
 1. **Multi-plugin VST3 bundles (sub-plugin selection by UID)**:
-   - Bundles like Waves WaveShell, MeldaProduction, and Kilohearts pack multiple plugins into one
-     `.vst3` file. `Vst3Library::describeVst3File` already enumerates every sub-plugin, but
-     `PluginChain::createInstance` currently picks `types.getFirst()`. Persisting `pluginUid` /
-     `subPluginName` alongside `path` will allow loading any plugin inside a multi-plugin bundle.
+   - `Vst3Library::describeVst3File` publishes `pluginId` (`PluginDescription::createIdentifierString()`);
+     `PluginChain` selects matching sub-plugins by UID (falling back to `types.getFirst()` when
+     empty), allows distinct sub-plugins from one bundle in the same chain, and persists `pluginId`.
 2. **AudioUnit (AU) plugin hosting on macOS**:
-   - BluePrinter exports as an AU on macOS, but `PluginChain` and `Vst3Library` currently only
-     register `VST3PluginFormat`. Enabling `JUCE_PLUGINHOST_AU=1` on `#if JUCE_MAC` lets macOS
-     users host AU-only guitar and synth plugins.
+   - Enabled `JUCE_PLUGINHOST_AU=1` under `if(APPLE)` in `CMakeLists.txt`, registered
+     `juce::AudioUnitPluginFormat` in `PluginChain` and `Vst3Library`, and added `.component`
+     bundle recognition on macOS.
 3. **Dedicated Click / Metronome output routing**:
-   - Allow routing the audible Click (and Rehearsal count-in) to a dedicated hardware output pair
-     (e.g. `Out 3-4` for drummer IEMs) separate from the main FOH mix (`Out 1-2`).
-4. **Custom Standalone wrapper (`JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP`)**:
+   - Added persisted `clickOutputChannelOffset` (`frontendSetClickOutput`) and a **Click Out** pair
+     selector (`1-2`, `3-4`, `5-6`, …) in the Click sound popover when `outputChannels > 2`, with
+     automatic fallback to `Out 1-2` on stereo devices.
+
+### Remaining
+1. **Custom Standalone wrapper (`JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP`)**:
    - Unlocks two stock-JUCE standalone limits: (a) exposing >8 hardware channels in the standalone
      Audio/MIDI Settings dialog for 16/32ch interfaces, and (b) per-MIDI-device routing (stock
      `AudioProcessorPlayer` merges all MIDI inputs into one stream).

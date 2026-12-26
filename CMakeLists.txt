@@ -49,6 +49,8 @@ juce_generate_juce_header(BluePrinter)
 
 target_sources(BluePrinter PRIVATE
     Source/PluginProcessor.cpp
+    Source/PluginProcessor_Live.cpp
+    Source/PluginProcessor_Jam.cpp
     Source/PluginEditor.cpp
     Source/WebViewEditor.cpp
     Source/SnippetLibrary.cpp
