@@ -863,8 +863,18 @@ public:
     bool setLiveStompbox (int index, const juce::String& label, const juce::String& target,
                           const juce::String& chainId, int slotIndex);
     bool clearLiveStompbox (int index);
+    // The rich-metadata parameters trail the out params so they can carry
+    // defaults (existing 4-argument calls keep working).
     bool saveLiveRig (const juce::String& name, const juce::String& existingId,
-                      juce::String& outId, juce::String& outError);
+                      juce::String& outId, juce::String& outError,
+                      const juce::String& color = {},
+                      const juce::String& tags = {},
+                      const juce::String& comments = {},
+                      bool favourite = false);
+    bool updateLiveRigMeta (const juce::String& id, const juce::String& name,
+                            const juce::String& color, const juce::String& tags,
+                            const juce::String& comments, bool favourite,
+                            juce::String& outError);
     bool loadLiveRig (const juce::String& id, juce::String& outError);
     bool deleteLiveRig (const juce::String& id);
     void startMidiLearn (const juce::String& action);
@@ -1255,6 +1265,10 @@ private:
     LiveRigStore      liveRigStore;
     juce::String      activeRigId;
     juce::String      activeRigName;
+    juce::String      activeLiveRigColor;
+    juce::String      activeLiveRigTags;
+    juce::String      activeLiveRigComments;
+    bool              activeLiveRigFavourite = false;
     int               activeSceneIndex = -1;
     int               activeLiveSongIndex = -1;
     std::vector<LiveScene>    liveScenes;

@@ -799,7 +799,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             {
                 juce::String outId, outErr;
                 if (processor.saveLiveRig (obj->getProperty ("name").toString(),
-                                           obj->getProperty ("id").toString(), outId, outErr))
+                                           obj->getProperty ("id").toString(), outId, outErr,
+                                           obj->getProperty ("color").toString(),
+                                           obj->getProperty ("tags").toString(),
+                                           obj->getProperty ("comments").toString(),
+                                           static_cast<bool> (obj->getProperty ("favourite"))))
                 {
                     if (owner != nullptr)
                         owner->sendNotification ("Saved Live Rig \"" + obj->getProperty ("name").toString() + "\"", "ok");
@@ -807,6 +811,24 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
                 else if (owner != nullptr)
                 {
                     owner->sendNotification ("Could not save Live Rig: " + outErr, "error");
+                }
+            }
+        })
+        .withEventListener(BluePrinterWebViewEditor::frontendLiveUpdateRigMetaEvent, [&processor, owner](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                juce::String outErr;
+                if (! processor.updateLiveRigMeta (obj->getProperty ("id").toString(),
+                                                  obj->getProperty ("name").toString(),
+                                                  obj->getProperty ("color").toString(),
+                                                  obj->getProperty ("tags").toString(),
+                                                  obj->getProperty ("comments").toString(),
+                                                  static_cast<bool> (obj->getProperty ("favourite")),
+                                                  outErr)
+                    && owner != nullptr && outErr.isNotEmpty())
+                {
+                    owner->sendNotification (outErr, "error");
                 }
             }
         })

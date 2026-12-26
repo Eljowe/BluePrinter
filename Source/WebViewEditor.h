@@ -274,6 +274,7 @@ public:
     static constexpr const char* frontendLiveSetStompboxEvent      = "frontendLiveSetStompbox";
     static constexpr const char* frontendLiveClearStompboxEvent    = "frontendLiveClearStompbox";
     static constexpr const char* frontendLiveSaveRigEvent          = "frontendLiveSaveRig";
+    static constexpr const char* frontendLiveUpdateRigMetaEvent    = "frontendLiveUpdateRigMeta";
     static constexpr const char* frontendLiveLoadRigEvent          = "frontendLiveLoadRig";
     static constexpr const char* frontendLiveDeleteRigEvent        = "frontendLiveDeleteRig";
     static constexpr const char* frontendLiveMidiLearnStartEvent   = "frontendLiveMidiLearnStart";

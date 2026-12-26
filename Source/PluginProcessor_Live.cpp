@@ -25,6 +25,10 @@ juce::var BluePrinterAudioProcessor::getLiveStateSnapshot() const
     auto* obj = new juce::DynamicObject();
     obj->setProperty ("activeRigId", activeRigId);
     obj->setProperty ("activeRigName", activeRigName);
+    obj->setProperty ("activeRigColor", activeLiveRigColor);
+    obj->setProperty ("activeRigTags", activeLiveRigTags);
+    obj->setProperty ("activeRigComments", activeLiveRigComments);
+    obj->setProperty ("activeRigFavourite", activeLiveRigFavourite);
     obj->setProperty ("activeSceneIndex", activeSceneIndex);
     obj->setProperty ("activeSongIndex", activeLiveSongIndex);
     obj->setProperty ("midiLearnAction", midiControllerMap.getLearnAction());
@@ -53,6 +57,11 @@ juce::var BluePrinterAudioProcessor::getLiveStateSnapshot() const
         rObj->setProperty ("name", r.name);
         rObj->setProperty ("sceneCount", r.sceneCount);
         rObj->setProperty ("stompboxCount", r.stompboxCount);
+        rObj->setProperty ("color", r.color);
+        rObj->setProperty ("tags", r.tags);
+        rObj->setProperty ("comments", r.comments);
+        rObj->setProperty ("favourite", r.favourite);
+        rObj->setProperty ("updatedAt", r.updatedAt);
         rigsArr.add (juce::var (rObj));
     }
     obj->setProperty ("rigs", juce::var (rigsArr));
@@ -287,7 +296,11 @@ bool BluePrinterAudioProcessor::clearLiveStompbox (int index)
 }
 
 bool BluePrinterAudioProcessor::saveLiveRig (const juce::String& name, const juce::String& existingId,
-                                             juce::String& outId, juce::String& outError)
+                                             juce::String& outId, juce::String& outError,
+                                             const juce::String& color,
+                                             const juce::String& tags,
+                                             const juce::String& comments,
+                                             bool favourite)
 {
     LiveRigDocument doc;
     doc.id = existingId;
@@ -295,12 +308,42 @@ bool BluePrinterAudioProcessor::saveLiveRig (const juce::String& name, const juc
     doc.chainsState = chainStatePersistence->makeState();
     doc.scenes = liveScenes;
     doc.stompboxes = liveStompboxes;
+    doc.color = color;
+    doc.tags = tags;
+    doc.comments = comments;
+    doc.favourite = favourite;
 
     if (! liveRigStore.saveRig (doc, outId, outError))
         return false;
 
     activeRigId = outId;
     activeRigName = doc.name.trim().isNotEmpty() ? doc.name.trim() : outId;
+    activeLiveRigColor = color;
+    activeLiveRigTags = tags;
+    activeLiveRigComments = comments;
+    activeLiveRigFavourite = favourite;
+    persistLiveSessionBoard();
+    listeners.call ([](Listener& l) { l.liveStateChanged(); });
+    return true;
+}
+
+bool BluePrinterAudioProcessor::updateLiveRigMeta (const juce::String& id, const juce::String& name,
+                                                   const juce::String& color, const juce::String& tags,
+                                                   const juce::String& comments, bool favourite,
+                                                   juce::String& outError)
+{
+    if (! liveRigStore.updateRigMeta (id, name, color, tags, comments, favourite, outError))
+        return false;
+
+    if (activeRigId.isNotEmpty() && LiveRigStore::sanitiseId (id) == LiveRigStore::sanitiseId (activeRigId))
+    {
+        if (name.trim().isNotEmpty())
+            activeRigName = name.trim().substring (0, 80);
+        activeLiveRigColor = color;
+        activeLiveRigTags = tags;
+        activeLiveRigComments = comments;
+        activeLiveRigFavourite = favourite;
+    }
     persistLiveSessionBoard();
     listeners.call ([](Listener& l) { l.liveStateChanged(); });
     return true;
@@ -317,6 +360,10 @@ bool BluePrinterAudioProcessor::loadLiveRig (const juce::String& id, juce::Strin
 
     activeRigId = doc.id;
     activeRigName = doc.name;
+    activeLiveRigColor = doc.color;
+    activeLiveRigTags = doc.tags;
+    activeLiveRigComments = doc.comments;
+    activeLiveRigFavourite = doc.favourite;
     liveScenes = std::move (doc.scenes);
     liveStompboxes = std::move (doc.stompboxes);
     activeSceneIndex = liveScenes.empty() ? -1 : 0;
@@ -336,6 +383,10 @@ bool BluePrinterAudioProcessor::deleteLiveRig (const juce::String& id)
     {
         activeRigId.clear();
         activeRigName.clear();
+        activeLiveRigColor.clear();
+        activeLiveRigTags.clear();
+        activeLiveRigComments.clear();
+        activeLiveRigFavourite = false;
         persistLiveSessionBoard();
     }
     listeners.call ([](Listener& l) { l.liveStateChanged(); });
@@ -480,6 +531,10 @@ void BluePrinterAudioProcessor::persistLiveSessionBoard()
         auto* obj = new juce::DynamicObject();
         obj->setProperty ("activeRigId", activeRigId);
         obj->setProperty ("activeRigName", activeRigName);
+        obj->setProperty ("activeRigColor", activeLiveRigColor);
+        obj->setProperty ("activeRigTags", activeLiveRigTags);
+        obj->setProperty ("activeRigComments", activeLiveRigComments);
+        obj->setProperty ("activeRigFavourite", activeLiveRigFavourite);
         juce::Array<juce::var> sArr;
         for (const auto& s : liveScenes)
             sArr.add (LiveRigStore::sceneToVar (s));

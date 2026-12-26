@@ -53,6 +53,13 @@ struct LiveRigDocument
     juce::var    chainsState;
     std::vector<LiveScene>    scenes;
     std::vector<LiveStompbox> stompboxes;
+    // Rich metadata (Jam Sets parity). All optional on disk: rigs saved
+    // before these fields existed load with "" / false defaults.
+    juce::String color;           // 8-colour palette key or ""
+    juce::String tags;            // comma-separated
+    juce::String comments;
+    bool         favourite = false;
+    juce::String updatedAt;       // ISO-8601; stamped on every save/meta update
 };
 
 struct LiveRigSummary
@@ -61,6 +68,11 @@ struct LiveRigSummary
     juce::String name;
     int          sceneCount = 0;
     int          stompboxCount = 0;
+    juce::String color;
+    juce::String tags;
+    juce::String comments;
+    bool         favourite = false;
+    juce::String updatedAt;       // ISO-8601, falling back to the file mtime
 };
 
 class LiveRigStore
@@ -73,6 +85,12 @@ public:
 
     std::vector<LiveRigSummary> listRigs() const;
     bool saveRig (const LiveRigDocument& rig, juce::String& outId, juce::String& outError) const;
+    // Updates metadata only (name/colour/tags/comments/favourite), preserving
+    // chainsState/scenes/stompboxes and any other stored properties.
+    bool updateRigMeta (const juce::String& id, const juce::String& name,
+                        const juce::String& color, const juce::String& tags,
+                        const juce::String& comments, bool favourite,
+                        juce::String& outError) const;
     bool loadRig (const juce::String& id, LiveRigDocument& outRig, juce::String& outError) const;
     bool deleteRig (const juce::String& id) const;
 

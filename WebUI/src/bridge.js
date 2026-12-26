@@ -267,6 +267,7 @@ export const FRONTEND_EVENTS = {
   liveSetStompbox: "frontendLiveSetStompbox",
   liveClearStompbox: "frontendLiveClearStompbox",
   liveSaveRig: "frontendLiveSaveRig",
+  liveUpdateRigMeta: "frontendLiveUpdateRigMeta",
   liveLoadRig: "frontendLiveLoadRig",
   liveDeleteRig: "frontendLiveDeleteRig",
   liveMidiLearnStart: "frontendLiveMidiLearnStart",

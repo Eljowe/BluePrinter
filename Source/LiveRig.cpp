@@ -78,6 +78,11 @@ LiveRigDocument LiveRigStore::sanitise (const LiveRigDocument& input)
     if (out.id.isEmpty())
         out.id = "rig";
     out.chainsState = input.chainsState;
+    out.color = input.color.trim().substring (0, 32);
+    out.tags = input.tags.trim().substring (0, 256);
+    out.comments = input.comments.trim().substring (0, 2000);
+    out.favourite = input.favourite;
+    out.updatedAt = input.updatedAt.trim().substring (0, 64);
 
     const int numScenes = static_cast<int> (juce::jmin<size_t> (
         input.scenes.size(), static_cast<size_t> (LiveRigDocument::maxScenes)));
@@ -228,6 +233,11 @@ juce::var LiveRigStore::toVar (const LiveRigDocument& rig)
     for (const auto& st : clean.stompboxes)
         stompsArr.add (stompboxToVar (st));
     obj->setProperty ("stompboxes", juce::var (stompsArr));
+    obj->setProperty ("color", clean.color);
+    obj->setProperty ("tags", clean.tags);
+    obj->setProperty ("comments", clean.comments);
+    obj->setProperty ("favourite", clean.favourite);
+    obj->setProperty ("updatedAt", clean.updatedAt);
 
     return juce::var (obj);
 }
@@ -256,6 +266,14 @@ bool LiveRigStore::fromVar (const juce::var& v, LiveRigDocument& outRig)
         for (const auto& stv : *stArr)
             raw.stompboxes.push_back (stompboxFromVar (stv));
 
+    // Rich metadata is optional on disk (absent in rigs saved before it
+    // existed) and falls back to "" / false.
+    raw.color = readStr (*obj, "color");
+    raw.tags = readStr (*obj, "tags");
+    raw.comments = readStr (*obj, "comments");
+    raw.favourite = readBool (*obj, "favourite", false);
+    raw.updatedAt = readStr (*obj, "updatedAt");
+
     outRig = sanitise (raw);
     return true;
 }
@@ -279,8 +297,23 @@ std::vector<LiveRigSummary> LiveRigStore::listRigs() const
         sum.name = doc.name;
         sum.sceneCount = static_cast<int> (doc.scenes.size());
         sum.stompboxCount = static_cast<int> (doc.stompboxes.size());
+        sum.color = doc.color;
+        sum.tags = doc.tags;
+        sum.comments = doc.comments;
+        sum.favourite = doc.favourite;
+        sum.updatedAt = doc.updatedAt.trim();
+        if (sum.updatedAt.isEmpty())
+            sum.updatedAt = f.getLastModificationTime().toISO8601 (true);
         list.push_back (std::move (sum));
     }
+    std::sort (list.begin(), list.end(), [] (const LiveRigSummary& a, const LiveRigSummary& b)
+    {
+        if (a.favourite != b.favourite)
+            return a.favourite;
+        if (a.updatedAt != b.updatedAt)
+            return a.updatedAt > b.updatedAt;
+        return a.name.compareIgnoreCase (b.name) < 0;
+    });
     return list;
 }
 
@@ -295,7 +328,25 @@ bool LiveRigStore::saveRig (const LiveRigDocument& rig, juce::String& outId, juc
         return false;
     }
 
-    const auto clean = sanitise (rig);
+    auto clean = sanitise (rig);
+
+    // Saving as new (no id supplied) must never clobber an existing rig:
+    // suffix the name slug with -2, -3, ... until the file is free. An
+    // explicit id (Update Rig) overwrites its own file as before.
+    if (rig.id.trim().isEmpty())
+    {
+        const auto baseId = clean.id;
+        auto id = baseId;
+        int suffix = 2;
+        while (resolveRigFile (id).existsAsFile())
+        {
+            id = baseId + "-" + juce::String (suffix);
+            ++suffix;
+        }
+        clean.id = id;
+    }
+    clean.updatedAt = juce::Time::getCurrentTime().toISO8601 (true);
+
     const auto target = resolveRigFile (clean.id);
     if (target == juce::File())
     {
@@ -326,6 +377,59 @@ bool LiveRigStore::saveRig (const LiveRigDocument& rig, juce::String& outId, juc
     return true;
 }
 
+bool LiveRigStore::updateRigMeta (const juce::String& id, const juce::String& name,
+                                  const juce::String& color, const juce::String& tags,
+                                  const juce::String& comments, bool favourite,
+                                  juce::String& outError) const
+{
+    outError.clear();
+    const auto file = resolveRigFile (id);
+    if (file == juce::File() || ! file.existsAsFile())
+    {
+        outError = "Live rig not found.";
+        return false;
+    }
+
+    const auto parsed = juce::JSON::parse (file.loadFileAsString());
+    auto* obj = parsed.getDynamicObject();
+    if (obj == nullptr)
+    {
+        outError = "Live rig file is corrupted.";
+        return false;
+    }
+
+    // Only metadata fields change; chainsState / scenes / stompboxes (and
+    // any other preserved properties, e.g. midiBindings) are written back
+    // as-is from the parsed object.
+    if (name.trim().isNotEmpty())
+        obj->setProperty ("name", name.trim().substring (0, 80));
+    obj->setProperty ("color", color.trim().substring (0, 32));
+    obj->setProperty ("tags", tags.trim().substring (0, 256));
+    obj->setProperty ("comments", comments.trim().substring (0, 2000));
+    obj->setProperty ("favourite", favourite);
+    obj->setProperty ("updatedAt", juce::Time::getCurrentTime().toISO8601 (true));
+
+    juce::TemporaryFile temp (file);
+    {
+        juce::FileOutputStream stream (temp.getFile());
+        if (! stream.openedOk())
+        {
+            outError = "Could not open rig file for writing: " + file.getFullPathName();
+            return false;
+        }
+        stream.writeText (juce::JSON::toString (juce::var (obj), true), false, false, "\n");
+        stream.flush();
+    }
+
+    if (! temp.overwriteTargetFileWithTemporary())
+    {
+        outError = "Could not finalise rig file: " + file.getFullPathName();
+        return false;
+    }
+
+    return true;
+}
+
 bool LiveRigStore::loadRig (const juce::String& id, LiveRigDocument& outRig, juce::String& outError) const
 {
     outError.clear();
@@ -343,6 +447,8 @@ bool LiveRigStore::loadRig (const juce::String& id, LiveRigDocument& outRig, juc
         return false;
     }
     outRig.id = file.getFileNameWithoutExtension();
+    if (outRig.updatedAt.isEmpty())
+        outRig.updatedAt = file.getLastModificationTime().toISO8601 (true);
     return true;
 }
 

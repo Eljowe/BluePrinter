@@ -4,6 +4,7 @@ import { LevelMeter } from "./LevelMeter";
 import { Tuner } from "./Tuner";
 import { IconMoon, IconSun } from "./icons";
 import { snippetColor } from "../utils";
+import { LiveRigsDrawer } from "./LiveRigsDrawer";
 
 const MAX_SCENES = 8;
 const MAX_STOMPBOXES = 8;
@@ -74,8 +75,6 @@ export function StageMode({
   onResetClip,
 }) {
   const [editMode, setEditMode] = useState(false);
-  const [rigNameDraft, setRigNameDraft] = useState("");
-  const [confirmDeleteRigId, setConfirmDeleteRigId] = useState("");
   const [editingSceneIdx, setEditingSceneIdx] = useState(null);
   const [sceneDraft, setSceneDraft] = useState({
     name: "",
@@ -101,6 +100,10 @@ export function StageMode({
   const activeSongIndex = Number(liveState?.activeSongIndex ?? -1);
   const activeRigId = String(liveState?.activeRigId ?? "");
   const activeRigName = String(liveState?.activeRigName ?? "");
+  const activeRigColor = String(liveState?.activeRigColor ?? "");
+  const activeRigTags = String(liveState?.activeRigTags ?? "");
+  const activeRigComments = String(liveState?.activeRigComments ?? "");
+  const activeRigFavourite = Boolean(liveState?.activeRigFavourite);
   const songList = Array.isArray(songs) ? songs : [];
   const activeSong = activeSongIndex >= 0 && activeSongIndex < songList.length
     ? songList[activeSongIndex]
@@ -130,8 +133,6 @@ export function StageMode({
           onCloseTuner?.();
         } else if (editingSceneIdx !== null) {
           setEditingSceneIdx(null);
-        } else if (confirmDeleteRigId) {
-          setConfirmDeleteRigId("");
         } else if (!editMode) {
           onExit?.();
         }
@@ -169,7 +170,7 @@ export function StageMode({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [learnAction, tunerOpen, editingSceneIdx, confirmDeleteRigId, editMode, scenes, onExit, onToggleTuner, onCloseTuner]);
+  }, [learnAction, tunerOpen, editingSceneIdx, editMode, scenes, onExit, onToggleTuner, onCloseTuner]);
 
   const openSceneEditor = (idx) => {
     const existing = scenes[idx];
@@ -231,12 +232,6 @@ export function StageMode({
       slotIndex: Number(stompDraft.slotIndex) || 0,
     });
     setStompDraft((prev) => ({ ...prev, label: "" }));
-  };
-
-  const handleSaveRig = () => {
-    const name = rigNameDraft.trim() || activeRigName || "Live Rig";
-    emit(FRONTEND_EVENTS.liveSaveRig, { name, id: activeRigId });
-    setRigNameDraft("");
   };
 
   const handleLinkRigToSong = () => {
@@ -401,7 +396,6 @@ export function StageMode({
             className={`header-tool ${editMode ? "is-open" : ""}`}
             onClick={() => {
               if (editMode && learnAction) emit(FRONTEND_EVENTS.liveMidiLearnCancel);
-              setConfirmDeleteRigId("");
               setEditMode((v) => !v);
             }}
             aria-pressed={editMode}
@@ -791,81 +785,20 @@ export function StageMode({
 
           {/* 04 · Live Rigs (Edit mode) */}
           {editMode ? (
-            <section className="stage-band" aria-label="Saved Live Rigs">
-              <div className="bp-section-head stage-band-head">
-                <span className="section-index" aria-hidden="true">04</span>
-                <h2 className="bp-section-title">Live Rigs</h2>
-                {activeSong && activeRigId ? (
-                  <button type="button" className="stage-mini-btn" onClick={handleLinkRigToSong}>
-                    Link "{activeRigName || activeRigId}" → "{activeSong.name}"
-                  </button>
-                ) : null}
-              </div>
-
-              <div className="stage-rig-save-row">
-                <input
-                  type="text"
-                  placeholder={activeRigName ? `Rig name (default: ${activeRigName})` : "New Live Rig name…"}
-                  value={rigNameDraft}
-                  onChange={(e) => setRigNameDraft(e.target.value)}
-                  maxLength={80}
-                />
-                <button type="button" className="btn btn-primary btn-sm" onClick={handleSaveRig}>
-                  Save Rig
+            <LiveRigsDrawer
+              rigs={rigs}
+              activeRigId={activeRigId}
+              activeRigName={activeRigName}
+              activeRigColor={activeRigColor}
+              activeRigTags={activeRigTags}
+              activeRigComments={activeRigComments}
+              activeRigFavourite={activeRigFavourite}
+              headerAction={activeSong && activeRigId ? (
+                <button type="button" className="stage-mini-btn" onClick={handleLinkRigToSong}>
+                  Link "{activeRigName || activeRigId}" → "{activeSong.name}"
                 </button>
-              </div>
-
-              {rigs.length > 0 ? (
-                <div className="stage-rig-list">
-                  {rigs.map((r) => (
-                    <div key={r.id} className={`stage-rig-item ${r.id === activeRigId ? "is-active" : ""}`}>
-                      <span className="stage-rig-item-label">
-                        <strong>{r.name}</strong>
-                        <span className="stage-rig-item-counts">
-                          {r.sceneCount} scenes · {r.stompboxCount} stomps
-                        </span>
-                      </span>
-                      <span className="stage-rig-item-actions">
-                        <button
-                          type="button"
-                          className="stage-mini-btn"
-                          onClick={() => {
-                            setConfirmDeleteRigId("");
-                            emit(FRONTEND_EVENTS.liveLoadRig, { id: r.id });
-                          }}
-                        >
-                          Load
-                        </button>
-                        {confirmDeleteRigId === r.id ? (
-                          <button
-                            type="button"
-                            className="stage-mini-btn is-danger is-confirm"
-                            onClick={() => {
-                              setConfirmDeleteRigId("");
-                              emit(FRONTEND_EVENTS.liveDeleteRig, { id: r.id });
-                            }}
-                          >
-                            Confirm?
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="stage-mini-btn is-danger"
-                            onClick={() => setConfirmDeleteRigId(r.id)}
-                          >
-                            Delete
-                          </button>
-                        )}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <p className="stage-empty-hint">
-                  No saved Rigs yet — save your current chains, scenes, and stompboxes above.
-                </p>
-              )}
-            </section>
+              ) : null}
+            />
           ) : null}
         </div>
 
