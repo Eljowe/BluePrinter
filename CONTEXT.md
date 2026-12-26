@@ -301,8 +301,8 @@ _Avoid_: Message, IPC event
 | Chain persistence, deferred restore, self-heal, presets, diagnostics | `docs/architecture/chain-restore.md` |
 | React shell, bridge payloads, scaling, splash, library/songs UI | `docs/architecture/webui.md` |
 | Build, WebView2 patch, ASIO, tasks, CI, packaging/release | `docs/architecture/build-and-ci.md` |
-| Audio processor, routing, state, restore | `Source/PluginProcessor.h/.cpp` (+ `_Live.cpp`, `_Jam.cpp`) |
-| WebView2 editor + bridge dispatch | `Source/WebViewEditor.h/.cpp` |
+| Audio processor, routing, state, restore | `Source/PluginProcessor.h/.cpp` (+ `_Live.cpp`, `_Jam.cpp`, `_Song.cpp`, `_Library.cpp`) |
+| WebView2 editor + bridge dispatch | `Source/WebViewEditor.h/.cpp` (+ `_Dialogs.cpp`, `_Plugins.cpp`) |
 | VST3 chain + async loading | `Source/PluginChain.h/.cpp` |
 | VST3 scanning | `Source/Vst3Library.h/.cpp` |
 | Snippet library + WAV/JSON | `Source/SnippetLibrary.h/.cpp` |
