@@ -6047,6 +6047,7 @@ void BluePrinterAudioProcessor::timerCallback()
             // Copy the file BEFORE any lambda capture moves the slot
             // (see the MSVC evaluation-order note below).
             const auto slotFile = slot.file;
+            const auto slotPluginId = slot.pluginId;
 
             // Quarantine: a plugin that crashed the app on a previous
             // launch is never instantiated again until the user re-adds
@@ -6139,7 +6140,8 @@ void BluePrinterAudioProcessor::timerCallback()
                         }
 
                         listeners.call ([](Listener& l) { l.pluginChainChanged(); });
-                    });
+                    },
+                    slotPluginId);
             }
         }
     }

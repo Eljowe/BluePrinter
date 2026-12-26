@@ -21,6 +21,10 @@ struct ChainSlot
     bool bypassed = false;
     juce::String name;
     juce::String path;
+    // Identifier of the chosen sub-plugin inside a multi-plugin .vst3
+    // bundle (PluginDescription::createIdentifierString()). Empty for
+    // slots restored from states saved before this field existed.
+    juce::String pluginId;
 
     // Preallocated private scratch buffer sized to
     // max(2, plugin->getTotalNumInputChannels(), plugin->getTotalNumOutputChannels())
@@ -178,15 +182,19 @@ public:
     // Add a .vst3 file to the end of the chain. Returns the new slot
     // index, or -1 on failure (outError is set). Skips plugins that are
     // in the library's blocklist.
-    int addPlugin (const juce::File& vst3File, juce::String& outError);
+    int addPlugin (const juce::File& vst3File, juce::String& outError,
+                   const juce::String& pluginId = {});
 
     // True when a slot in THIS chain already references the same .vst3
-    // file. Used to reject same-chain duplicates: Neural DSP "X" plugins
+    // file (and the same sub-plugin, when pluginId is known: different
+    // sub-plugins from one multi-plugin bundle may coexist, while an
+    // unknown/empty id on either side is treated as the same plugin).
+    // Used to reject same-chain duplicates: Neural DSP "X" plugins
     // crash (window-message heap fault) when two instances of the same
     // file are instantiated into one chain. Duplicates across different
     // chains are fine — each chain's slots are a separate processing
     // path — so the check is intentionally per-chain, not global.
-    bool hasPluginFile (const juce::File& file) const;
+    bool hasPluginFile (const juce::File& file, const juce::String& pluginId = {}) const;
 
     // Async variant of addPlugin. Runs findAllTypesForFile +
     // createPluginInstance on a worker thread so a misbehaving plugin
@@ -209,7 +217,8 @@ public:
                                             bool timedOut)>;
     bool addPluginAsync (const juce::File& vst3File,
                          int timeoutMs,
-                         LoadCallback callback);
+                         LoadCallback callback,
+                         const juce::String& pluginId = {});
 
     // Remove the slot at `index`. The slot is retired (not destroyed) so the
     // audio thread can finish the block that may still reference it; any
@@ -412,6 +421,9 @@ public:
         juce::String name;
         bool bypassed = false;
         juce::String stateBase64;
+        // Sub-plugin identifier inside a multi-plugin .vst3 bundle
+        // (empty for states saved before this field existed).
+        juce::String pluginId;
     };
     bool hasPendingSlots() const;
     PendingSlot popPendingSlot();
@@ -521,9 +533,14 @@ private:
     juce::String lastRestoreError;
     mutable juce::CriticalSection restoreErrorLock;
 
+    // Instantiates the sub-plugin named by pluginId inside the bundle
+    // (empty = first type, the pre-multi-plugin behaviour).
+    // outPluginId receives the chosen type's identifier string.
     juce::AudioPluginInstance* createInstance (const juce::File& file,
                                                juce::String& outName,
-                                               juce::String& outError);
+                                               juce::String& outError,
+                                               juce::String& outPluginId,
+                                               const juce::String& pluginId = {});
 
     // Attach/detach this chain as an AudioProcessorParameter::Listener to
     // every parameter of a hosted plugin, so parameter edits arm the
@@ -549,5 +566,6 @@ private:
     // the new slot index.
     int finalizeAsyncLoad (std::unique_ptr<juce::AudioPluginInstance> instance,
                            const juce::String& name,
-                           const juce::File& file);
+                           const juce::File& file,
+                           const juce::String& pluginId = {});
 };

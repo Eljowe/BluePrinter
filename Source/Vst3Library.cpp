@@ -128,6 +128,7 @@ juce::var Vst3Library::describeVst3File (const juce::File& file, juce::String& o
             pluginObj->setProperty ("path",         file.getFullPathName());
             pluginObj->setProperty ("manufacturer", desc->manufacturerName);
             pluginObj->setProperty ("category",     desc->category);
+            pluginObj->setProperty ("pluginId",     desc->createIdentifierString());
             pluginArray.add (juce::var (pluginObj));
         }
         return juce::var (pluginArray);

@@ -390,7 +390,8 @@ public:
     void scanVst3Folder (const juce::File& folder);
     void scanDefaultVst3Folder();
     void pickVst3FileAndAdd (const juce::String& chain);
-    void addVst3FromPath (const juce::String& chain, const juce::File& vst3File);
+    void addVst3FromPath (const juce::String& chain, const juce::File& vst3File,
+                          const juce::String& pluginId = {});
 
     // Snapshot helpers — public so the listener lambdas can use them.
     juce::var makeSnippetsSnapshot() const;

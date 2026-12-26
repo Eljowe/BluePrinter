@@ -339,7 +339,9 @@ void PluginChain::detachParameterListeners (juce::AudioProcessor& plugin)
 
 juce::AudioPluginInstance* PluginChain::createInstance (const juce::File& file,
                                                         juce::String& outName,
-                                                        juce::String& outError)
+                                                        juce::String& outError,
+                                                        juce::String& outPluginId,
+                                                        const juce::String& pluginId)
 {
     juce::OwnedArray<juce::PluginDescription> types;
     BluePrinterAudioProcessor::setCrashOp ("scanning VST3 descriptions (findAllTypesForFile)", file.getFileName().toRawUTF8());
@@ -356,7 +358,24 @@ juce::AudioPluginInstance* PluginChain::createInstance (const juce::File& file,
         return nullptr;
     }
 
+    // Multi-plugin bundles (Waves WaveShell, MeldaProduction,
+    // Kilohearts, …) pack many types into one .vst3: load the one the
+    // caller named, falling back to the first type so existing calls
+    // (empty pluginId, or an id this bundle no longer offers) behave
+    // exactly as before.
     auto* desc = types.getFirst();
+    if (pluginId.isNotEmpty())
+    {
+        for (auto* candidate : types)
+        {
+            if (candidate->createIdentifierString() == pluginId)
+            {
+                desc = candidate;
+                break;
+            }
+        }
+    }
+    outPluginId = desc->createIdentifierString();
     BluePrinterAudioProcessor::setCrashOp ("instantiating plugin (createPluginInstance)", file.getFileName().toRawUTF8());
     auto instance = formatManager.createPluginInstance (*desc,
                                                         currentSampleRate.load(),
@@ -369,7 +388,8 @@ juce::AudioPluginInstance* PluginChain::createInstance (const juce::File& file,
     return instance.release();
 }
 
-int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
+int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError,
+                            const juce::String& pluginId)
 {
     // exists() (not existsAsFile()): the path may be a .vst3 bundle
     // directory rather than a loose binary file.
@@ -385,7 +405,7 @@ int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
         return -1;
     }
 
-    if (hasPluginFile (vst3File))
+    if (hasPluginFile (vst3File, pluginId))
     {
         outError = "Plugin is already in this chain: " + vst3File.getFileName();
         return -1;
@@ -400,7 +420,8 @@ int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
     }
 
     juce::String pluginName;
-    auto* instance = createInstance (vst3File, pluginName, outError);
+    juce::String chosenPluginId;
+    auto* instance = createInstance (vst3File, pluginName, outError, chosenPluginId, pluginId);
     if (instance == nullptr)
         return -1;
 
@@ -433,6 +454,7 @@ int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
     slot->plugin = std::move (ownedInstance);
     slot->name = pluginName.isNotEmpty() ? pluginName : vst3File.getFileNameWithoutExtension();
     slot->path = vst3File.getFullPathName();
+    slot->pluginId = chosenPluginId;
     prepareSlotBuffer (*slot, currentBlockSize.load());
 
     {
@@ -446,25 +468,33 @@ int PluginChain::addPlugin (const juce::File& vst3File, juce::String& outError)
     return getNumPlugins() - 1;
 }
 
-bool PluginChain::hasPluginFile (const juce::File& file) const
+bool PluginChain::hasPluginFile (const juce::File& file, const juce::String& pluginId) const
 {
     const juce::ScopedLock sl (lock);
     const auto canonical = file.getFullPathName();
     for (const auto& slot : slots)
-        if (slot->path == canonical)
+    {
+        // Different sub-plugins of one multi-plugin bundle may coexist;
+        // an unknown id on either side counts as the same plugin, so
+        // two instances of one single-plugin .vst3 (Neural DSP "X")
+        // stay rejected exactly as before.
+        if (slot->path == canonical
+            && (pluginId.isEmpty() || slot->pluginId.isEmpty() || slot->pluginId == pluginId))
             return true;
+    }
     return false;
 }
 
 int PluginChain::finalizeAsyncLoad (std::unique_ptr<juce::AudioPluginInstance> instance,
                                     const juce::String& name,
-                                    const juce::File& file)
+                                    const juce::File& file,
+                                    const juce::String& pluginId)
 {
     // Runs on the message thread (timer callback). prepareToPlay is
     // safe to call here; the chain's prepareToPlay will be called by
     // the host later with the actual sample rate, but we want the
     // plugin ready in case the host queries state before then.
-    if (hasPluginFile (file))
+    if (hasPluginFile (file, pluginId))
         return -1;
 
     // Bounded so the audio-thread snapshot's reserved capacity always covers
@@ -497,6 +527,7 @@ int PluginChain::finalizeAsyncLoad (std::unique_ptr<juce::AudioPluginInstance> i
     slot->plugin = std::move (instance);
     slot->name = name.isNotEmpty() ? name : file.getFileNameWithoutExtension();
     slot->path = file.getFullPathName();
+    slot->pluginId = pluginId;
     prepareSlotBuffer (*slot, currentBlockSize.load());
 
     int newIndex = 0;
@@ -514,7 +545,8 @@ int PluginChain::finalizeAsyncLoad (std::unique_ptr<juce::AudioPluginInstance> i
 
 bool PluginChain::addPluginAsync (const juce::File& vst3File,
                                   int timeoutMs,
-                                  LoadCallback callback)
+                                  LoadCallback callback,
+                                  const juce::String& pluginId)
 {
     // exists() (not existsAsFile()): the path may be a .vst3 bundle
     // directory rather than a loose binary file.
@@ -530,7 +562,7 @@ bool PluginChain::addPluginAsync (const juce::File& vst3File,
         return false;
     }
 
-    if (hasPluginFile (vst3File))
+    if (hasPluginFile (vst3File, pluginId))
     {
         if (callback) callback (-1, {}, "Plugin is already in this chain: " + vst3File.getFileName(), false);
         return false;
@@ -547,6 +579,7 @@ bool PluginChain::addPluginAsync (const juce::File& vst3File,
         std::unique_ptr<juce::AudioPluginInstance> instance;
         std::string name;
         std::string error;
+        std::string pluginId;
     };
 
     // Shared state between the worker thread and the polling timer.
@@ -583,13 +616,14 @@ bool PluginChain::addPluginAsync (const juce::File& vst3File,
     // with a -1-pointer deref inside its own window code while still
     // inside its factory. On the apartment, plugin windows only ever
     // pump there; the main loop never sees them.
-    getPluginUiApartment().post ([this, vst3File, promise]() mutable
+    getPluginUiApartment().post ([this, vst3File, promise, pluginId]() mutable
     {
         LoadResult r;
-        juce::String name, error;
-        r.instance.reset (createInstance (vst3File, name, error));
-        r.name  = name.toStdString();
-        r.error = error.toStdString();
+        juce::String name, error, chosenPluginId;
+        r.instance.reset (createInstance (vst3File, name, error, chosenPluginId, pluginId));
+        r.name     = name.toStdString();
+        r.error    = error.toStdString();
+        r.pluginId = chosenPluginId.toStdString();
         try
         {
             promise->set_value (std::move (r));
@@ -637,14 +671,16 @@ bool PluginChain::addPluginAsync (const juce::File& vst3File,
                     result = {};
                 }
 
-                const juce::String name  = juce::String (std::move (result.name));
-                const juce::String error = juce::String (std::move (result.error));
+                const juce::String name     = juce::String (std::move (result.name));
+                const juce::String error    = juce::String (std::move (result.error));
+                const juce::String pluginId = juce::String (std::move (result.pluginId));
 
                 int slotIndex = -1;
                 if (result.instance != nullptr)
                     slotIndex = chain->finalizeAsyncLoad (std::move (result.instance),
                                                           name,
-                                                          pending->file);
+                                                          pending->file,
+                                                          pluginId);
 
                 if (callback)
                     callback (slotIndex, name,
@@ -873,6 +909,8 @@ juce::var PluginChain::getChainState() const
         slotObj->setProperty ("path",     slot->path);
         slotObj->setProperty ("bypassed", slot->bypassed);
         slotObj->setProperty ("name",     slot->name);
+        if (slot->pluginId.isNotEmpty())
+            slotObj->setProperty ("pluginId", slot->pluginId);
 
         if (slot->plugin != nullptr)
         {
@@ -1028,6 +1066,8 @@ void PluginChain::queueSlotsFromState (const juce::var& slotArray,
         if (path.isEmpty())
             continue;
 
+        const juce::String pluginId = slotObj->getProperty ("pluginId").toString();
+
         const juce::File file (path);
         if (library.isBlocked (file))
         {
@@ -1041,7 +1081,7 @@ void PluginChain::queueSlotsFromState (const juce::var& slotArray,
         // amp sims), so the second one is skipped here too — restoring
         // an older saved state with a duplicate slot must never take the
         // whole app down at startup.
-        if (hasPluginFile (file))
+        if (hasPluginFile (file, pluginId))
         {
             failedPaths.add (path);
             continue;
@@ -1063,6 +1103,7 @@ void PluginChain::queueSlotsFromState (const juce::var& slotArray,
         pending.name = slotObj->getProperty ("name").toString();
         pending.bypassed = static_cast<bool> (slotObj->getProperty ("bypassed"));
         pending.stateBase64 = slotObj->getProperty ("state").toString();
+        pending.pluginId = pluginId;
         pendingSlots.push_back (std::move (pending));
     }
 }

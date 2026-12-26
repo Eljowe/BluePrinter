@@ -728,13 +728,13 @@ function ChainPanel({
                 // instances of the same .vst3 in one chain crash some
                 // plugins (Neural DSP "X" amp sims). The same plugin is
                 // still addable to other chains.
-                const alreadyInChain = (slots || []).some((s) => s.path === p.path);
+                const alreadyInChain = (slots || []).some((s) => s.path === p.path && (!p.pluginId || !s.pluginId || s.pluginId === p.pluginId));
                 return (
                   <li key={`${chain}-${p.path || p.name}-${i}`}>
                     <button
                       type="button"
                       className={`fx-available-item${alreadyInChain ? " is-in-chain" : ""}`}
-                      onClick={() => onAdd(p.path)}
+                      onClick={() => onAdd(p)}
                       disabled={alreadyInChain}
                       title={alreadyInChain ? "Already in this chain" : p.path || ""}
                     >
@@ -806,7 +806,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
 
   const makeAddHandlers = (chain) => ({
     onPickFile: () => emit(FRONTEND_EVENTS.addVst3, { chain }),
-    onAdd: (path) => { if (path) emit(FRONTEND_EVENTS.addVst3, { chain, path }); },
+    onAdd: (plugin) => { if (plugin && plugin.path) emit(FRONTEND_EVENTS.addVst3, { chain, path: plugin.path, pluginId: plugin.pluginId || "" }); },
   });
 
   const makeBypassHandler = (chain) => (index, currentBypassed) =>

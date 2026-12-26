@@ -1478,10 +1478,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             // { path: "C:\\…\\Foo.vst3" } and wants a direct add.
             // The "chain" field picks the target chain by id; absent
             // means the first chain.
-            const auto chain = getStringProp (data, "chain", owner->defaultChainId());
-            const auto path  = getStringProp (data, "path", {});
+            const auto chain    = getStringProp (data, "chain", owner->defaultChainId());
+            const auto path     = getStringProp (data, "path", {});
+            const auto pluginId = getStringProp (data, "pluginId", {});
             if (path.isNotEmpty())
-                owner->addVst3FromPath (chain, juce::File (path));
+                owner->addVst3FromPath (chain, juce::File (path), pluginId);
             else
                 owner->pickVst3FileAndAdd (chain);
         })
@@ -3993,7 +3994,8 @@ void BluePrinterWebViewEditor::emitScanProgress (bool active, int current, int t
     webView.emitEventIfBrowserIsVisible (juce::Identifier (backendVst3ScanProgressEvent), juce::var (p));
 }
 
-void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const juce::File& vst3File)
+void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const juce::File& vst3File,
+                                                const juce::String& pluginId)
 {
     // The path may be a loose .vst3 binary OR a .vst3 bundle directory
     // (e.g. ...\Axxess.vst3, whose real binary lives inside
@@ -4017,7 +4019,7 @@ void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const
     // sims — heap fault in the first instance's window proc when the
     // second one is prepared). Duplicates across different chains are
     // fine and stay allowed.
-    if (target->hasPluginFile (vst3File))
+    if (target->hasPluginFile (vst3File, pluginId))
     {
         sendNotification (vst3File.getFileName() + " is already in this chain.", "error");
         return;
@@ -4083,7 +4085,8 @@ void BluePrinterWebViewEditor::addVst3FromPath (const juce::String& chain, const
             safeThis->sendNotification ("Added " + vst3File.getFileName() + " (" + name + ")", "ok");
             safeThis->audioProcessor.notifyPluginLoadFinished();
             safeThis->emitVst3ChainSnapshot();
-        });
+        },
+        pluginId);
 }
 
 void BluePrinterWebViewEditor::pickVst3FileAndAdd (const juce::String& chain)
