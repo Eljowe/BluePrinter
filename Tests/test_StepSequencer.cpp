@@ -210,4 +210,20 @@ BP_TEST (StepSequencer_polyphonicChordsAndLiveMidiCapture)
     }
     BP_CHECK_EQ (activePoly, 4);
     BP_CHECK (foundD4);
+
+    // Extend D4 from 2 steps to 6 steps via setPolyNote, then shorten to 1 step.
+    BP_CHECK (restored.setPolyNote (3, 0, 4, 62, 6, 110));
+    auto updated = restored.getLaneCopy (3);
+    int d4Len = 0;
+    for (const auto& pn : updated.patterns[0].polyNotes)
+        if (pn.active && pn.step == 4 && pn.note == 62)
+            d4Len = pn.lengthSteps;
+    BP_CHECK_EQ (d4Len, 6);
+
+    BP_CHECK (restored.setPolyNote (3, 0, 4, 62, 1, 110));
+    updated = restored.getLaneCopy (3);
+    for (const auto& pn : updated.patterns[0].polyNotes)
+        if (pn.active && pn.step == 4 && pn.note == 62)
+            d4Len = pn.lengthSteps;
+    BP_CHECK_EQ (d4Len, 1);
 }

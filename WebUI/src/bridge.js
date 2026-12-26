@@ -284,6 +284,7 @@ export const FRONTEND_EVENTS = {
   jamAddLane: "frontendJamAddLane",
   jamRemoveLane: "frontendJamRemoveLane",
   jamTogglePolyNote: "frontendJamTogglePolyNote",
+  jamSetPolyNote: "frontendJamSetPolyNote",
   jamSetRecordLane: "frontendJamSetRecordLane",
   jamLoopRecord: "frontendJamLoopRecord",
   jamLoopPlayToggle: "frontendJamLoopPlayToggle",

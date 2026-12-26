@@ -7981,6 +7981,14 @@ void BluePrinterAudioProcessor::jamTogglePolyNote (int laneIndex, int patternInd
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
 }
 
+void BluePrinterAudioProcessor::jamSetPolyNote (int laneIndex, int patternIndex, int stepIndex,
+                                                int note, int lengthSteps, int velocity)
+{
+    if (stepSequencer.setPolyNote (laneIndex, patternIndex, stepIndex,
+                                   note, lengthSteps, velocity))
+        listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
 void BluePrinterAudioProcessor::jamSetRecordLane (int laneIndex)
 {
     stepSequencer.setRecordArmedLane (laneIndex);

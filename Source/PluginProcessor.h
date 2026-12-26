@@ -801,6 +801,8 @@ public:
     void jamRemoveLane (int laneIndex);
     void jamTogglePolyNote (int laneIndex, int patternIndex, int stepIndex,
                             int note, int lengthSteps = 1, int velocity = 100);
+    void jamSetPolyNote (int laneIndex, int patternIndex, int stepIndex,
+                         int note, int lengthSteps, int velocity = 100);
     void jamSetRecordLane (int laneIndex);
     void jamLoopRecord (int laneIndex);
     void jamLoopPlayToggle (int laneIndex);

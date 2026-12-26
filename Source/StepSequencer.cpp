@@ -378,6 +378,49 @@ bool StepSequencer::togglePolyNote (int laneIndex, int patternIndex, int stepInd
     return false;
 }
 
+bool StepSequencer::setPolyNote (int laneIndex, int patternIndex, int stepIndex,
+                                 int note, int lengthSteps, int velocity)
+{
+    if (laneIndex < 0 || laneIndex >= maxLanes
+        || patternIndex < 0 || patternIndex >= maxPatterns
+        || stepIndex < 0 || stepIndex >= maxSteps)
+        return false;
+
+    const int clampedNote = juce::jlimit (0, 127, note);
+    const int clampedLen  = juce::jlimit (1, maxSteps - stepIndex, lengthSteps);
+    const int clampedVel  = juce::jlimit (1, 127, velocity);
+
+    const juce::ScopedLock sl (lock);
+    auto& pat = live.lanes[static_cast<size_t> (laneIndex)]
+                    .patterns[static_cast<size_t> (patternIndex)];
+
+    for (auto& pn : pat.polyNotes)
+    {
+        if (pn.active && pn.step == stepIndex && pn.note == clampedNote)
+        {
+            pn.lengthSteps = clampedLen;
+            pn.velocity = clampedVel;
+            editVersion.fetch_add (1, std::memory_order_release);
+            return true;
+        }
+    }
+
+    for (auto& pn : pat.polyNotes)
+    {
+        if (! pn.active)
+        {
+            pn.active = true;
+            pn.step = stepIndex;
+            pn.note = clampedNote;
+            pn.lengthSteps = clampedLen;
+            pn.velocity = clampedVel;
+            editVersion.fetch_add (1, std::memory_order_release);
+            return true;
+        }
+    }
+    return false;
+}
+
 void StepSequencer::setRecordArmedLane (int laneIndex)
 {
     const int clamped = (laneIndex >= 0 && laneIndex < maxLanes) ? laneIndex : -1;

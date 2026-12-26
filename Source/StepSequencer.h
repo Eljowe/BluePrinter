@@ -123,6 +123,10 @@ public:
     // false if removed.
     bool togglePolyNote (int laneIndex, int patternIndex, int stepIndex,
                          int note, int lengthSteps = 1, int velocity = 100);
+    // Insert or update a polyphonic note's exact length (1..maxSteps) for
+    // Piano Roll drag-to-draw / drag-to-resize.
+    bool setPolyNote (int laneIndex, int patternIndex, int stepIndex,
+                      int note, int lengthSteps, int velocity = 100);
     void clearPattern (int laneIndex, int patternIndex);
 
     // Live MIDI keyboard overdub recording (0077). -1 = disarmed.

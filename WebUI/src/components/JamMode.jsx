@@ -8,6 +8,18 @@ const PATTERN_LABELS = ["A", "B", "C", "D"];
 const LOOP_STATE_LABELS = ["EMPTY", "ARMED", "REC", "PLAY", "DUB", "STOP"];
 const NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 
+const ROLL_SCALES = [
+  { id: "off",            label: "Scale: Off",       intervals: [] },
+  { id: "minor",          label: "Natural Minor",    intervals: [0, 2, 3, 5, 7, 8, 10] },
+  { id: "major",          label: "Major",            intervals: [0, 2, 4, 5, 7, 9, 11] },
+  { id: "dorian",         label: "Dorian",           intervals: [0, 2, 3, 5, 7, 9, 10] },
+  { id: "phrygian",       label: "Phrygian",         intervals: [0, 1, 3, 5, 7, 8, 10] },
+  { id: "harmonicMinor",  label: "Harmonic Minor",   intervals: [0, 2, 3, 5, 7, 8, 11] },
+  { id: "minorPent",      label: "Minor Pentatonic", intervals: [0, 3, 5, 7, 10] },
+  { id: "majorPent",      label: "Major Pentatonic", intervals: [0, 2, 4, 7, 9] },
+  { id: "blues",          label: "Blues",            intervals: [0, 3, 5, 6, 7, 10] },
+];
+
 // Standard General MIDI drum note hints (many drum VSTs like PLAY / Kontakt /
 // Battery follow or cluster around these octaves).
 const GM_DRUM_HINTS = {
@@ -155,6 +167,67 @@ export function JamMode({
   const [pianoRollLane, setPianoRollLane] = useState(null);
   const [pianoRollBaseNote, setPianoRollBaseNote] = useState(48); // C3..B4 (2 octaves)
   const [pianoRollBrushLen, setPianoRollBrushLen] = useState(2);  // default 2 steps (8th note)
+  const [rollRootPc, setRollRootPc] = useState(0);                // 0=C .. 11=B
+  const [rollScaleId, setRollScaleId] = useState("minor");        // default Natural Minor
+  // Active drag state for drawing or extending/shortening a note in the Piano Roll:
+  // { lane, pattern, note, startStep, curLen, mode: "draw" | "resize", moved: boolean }
+  const [rollDrag, setRollDrag] = useState(null);
+
+  const rollScaleSet = useMemo(() => {
+    const def = ROLL_SCALES.find((s) => s.id === rollScaleId);
+    if (!def || def.intervals.length === 0) return null;
+    return new Set(def.intervals.map((iv) => (rollRootPc + iv) % 12));
+  }, [rollRootPc, rollScaleId]);
+
+  useEffect(() => {
+    if (!rollDrag) return undefined;
+    const onUp = () => {
+      if (rollDrag.mode === "resize") {
+        if (!rollDrag.moved && rollDrag.clickedStart) {
+          // Plain click on note start -> delete note
+          emit(FRONTEND_EVENTS.jamTogglePolyNote, {
+            lane: rollDrag.lane,
+            pattern: rollDrag.pattern,
+            step: rollDrag.startStep,
+            note: rollDrag.note,
+          });
+        } else {
+          // Dragged (or clicked tail) -> commit new length
+          emit(FRONTEND_EVENTS.jamSetPolyNote, {
+            lane: rollDrag.lane,
+            pattern: rollDrag.pattern,
+            step: rollDrag.startStep,
+            note: rollDrag.note,
+            lengthSteps: rollDrag.curLen,
+            velocity: 105,
+          });
+        }
+      } else {
+        // Drawing a new note: if dragged, use dragged length; if plain click, use brush len
+        const finalLen = rollDrag.moved ? rollDrag.curLen : pianoRollBrushLen;
+        emit(FRONTEND_EVENTS.jamSetPolyNote, {
+          lane: rollDrag.lane,
+          pattern: rollDrag.pattern,
+          step: rollDrag.startStep,
+          note: rollDrag.note,
+          lengthSteps: finalLen,
+          velocity: 105,
+        });
+        emit(FRONTEND_EVENTS.jamPreviewNote, {
+          lane: rollDrag.lane,
+          note: rollDrag.note,
+          velocity: 105,
+        });
+      }
+      setRollDrag(null);
+    };
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    return () => {
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+    };
+  }, [rollDrag, pianoRollBrushLen]);
 
   const running = Boolean(jamState?.running);
   const activePattern = Number(jamState?.activePattern ?? 0);
@@ -868,9 +941,31 @@ export function JamMode({
                     <div className="jam-piano-roll">
                       <div className="jam-sound-finder-head">
                         <span className="jam-sound-finder-title">
-                          Piano Roll · {lane.name} · Bar {stepPage + 1} ({formatMidiNote(pianoRollBaseNote)}–{formatMidiNote(Math.min(127, pianoRollBaseNote + 23))})
+                          Piano Roll · {lane.name} · Bar {stepPage + 1} (drag cells to extend/shorten)
                         </span>
                         <div className="jam-sound-finder-banks">
+                          <select
+                            className="jam-roll-select"
+                            value={rollRootPc}
+                            onChange={(e) => setRollRootPc(Number(e.target.value))}
+                            title="Scale root key"
+                            aria-label="Piano roll key"
+                          >
+                            {NOTE_NAMES.map((name, pc) => (
+                              <option key={name} value={pc}>{name}</option>
+                            ))}
+                          </select>
+                          <select
+                            className="jam-roll-select jam-roll-scale-select"
+                            value={rollScaleId}
+                            onChange={(e) => setRollScaleId(e.target.value)}
+                            title="Highlight notes in scale"
+                            aria-label="Piano roll scale"
+                          >
+                            {ROLL_SCALES.map((sc) => (
+                              <option key={sc.id} value={sc.id}>{sc.label}</option>
+                            ))}
+                          </select>
                           <span className="jam-roll-label">Oct</span>
                           <button
                             type="button"
@@ -893,7 +988,7 @@ export function JamMode({
                               type="button"
                               className={`stage-mini-btn ${pianoRollBrushLen === len ? "is-learning" : ""}`}
                               onClick={() => setPianoRollBrushLen(len)}
-                              title={`Draw notes ${len} step${len > 1 ? "s" : ""} long`}
+                              title={`Default note length on click (${len} step${len > 1 ? "s" : ""})`}
                             >
                               {len}
                             </button>
@@ -924,46 +1019,110 @@ export function JamMode({
                           const pc = midiNote % 12;
                           const isBlack = pc === 1 || pc === 3 || pc === 6 || pc === 8 || pc === 10;
                           const isRootC = pc === 0;
+                          const inScale = rollScaleSet ? rollScaleSet.has(pc) : false;
+                          const isScaleRoot = rollScaleSet ? pc === rollRootPc : false;
+                          const outOfScale = Boolean(rollScaleSet && !inScale);
+                          const drumHint = GM_DRUM_HINTS[midiNote];
                           const rowNotes = polyNotes.filter((n) => n.note === midiNote);
+                          const dragOnRow = rollDrag && rollDrag.lane === laneIdx && rollDrag.note === midiNote
+                            ? rollDrag : null;
+
                           return (
-                            <div key={midiNote} className={`jam-roll-row ${isBlack ? "is-black" : ""} ${isRootC ? "is-c" : ""}`}>
+                            <div
+                              key={midiNote}
+                              className={`jam-roll-row ${isBlack ? "is-black" : ""} ${isRootC ? "is-c" : ""} ${isScaleRoot ? "is-scale-root" : ""} ${inScale ? "is-in-scale" : ""} ${outOfScale ? "is-out-scale" : ""}`}
+                            >
                               <button
                                 type="button"
-                                className={`jam-roll-key ${isBlack ? "is-black" : ""}`}
+                                className={`jam-roll-key ${isBlack ? "is-black" : ""} ${isScaleRoot ? "is-scale-root" : ""}`}
                                 onClick={() => emit(FRONTEND_EVENTS.jamPreviewNote, {
                                   lane: laneIdx, note: midiNote, velocity: 110,
                                 })}
-                                title={`Audition ${formatMidiNote(midiNote)} (#${midiNote})`}
+                                title={`Audition ${formatMidiNote(midiNote)} (#${midiNote})${drumHint ? ` · ${drumHint}` : ""}`}
                               >
-                                {formatMidiNote(midiNote)}
+                                <span className="jam-roll-key-note">{formatMidiNote(midiNote)}</span>
+                                {drumHint ? (
+                                  <span className="jam-roll-key-hint">{drumHint}</span>
+                                ) : isScaleRoot ? (
+                                  <span className="jam-roll-key-root">ROOT</span>
+                                ) : inScale ? (
+                                  <span className="jam-roll-key-dot" aria-hidden="true">·</span>
+                                ) : null}
                               </button>
                               <div className="jam-roll-cells">
                                 {Array.from({ length: 16 }, (_, colIdx) => {
                                   const stepIdx = pageStart + colIdx;
-                                  const inRange = stepIdx < (pat.lengthSteps || 16);
-                                  const isPlayhead = running && (currentStep % (pat.lengthSteps || 16)) === stepIdx;
+                                  const patLen = pat.lengthSteps || 16;
+                                  const inRange = stepIdx < patLen;
+                                  const isPlayhead = running && (currentStep % patLen) === stepIdx;
                                   const exactNote = rowNotes.find((n) => n.step === stepIdx);
                                   const heldByNote = !exactNote && rowNotes.find(
                                     (n) => stepIdx > n.step && stepIdx < n.step + (n.lengthSteps || 1),
                                   );
+                                  const coveringNote = exactNote || heldByNote;
+
+                                  // Live preview while dragging to draw or resize.
+                                  const isDragCovered = dragOnRow
+                                    && stepIdx >= dragOnRow.startStep
+                                    && stepIdx < dragOnRow.startStep + dragOnRow.curLen;
+                                  const isDragStart = dragOnRow && stepIdx === dragOnRow.startStep;
+                                  const isResizingThisNote = dragOnRow
+                                    && dragOnRow.mode === "resize"
+                                    && coveringNote
+                                    && coveringNote.step === dragOnRow.startStep;
+
+                                  const showStart = isDragStart || (!isResizingThisNote && Boolean(exactNote));
+                                  const showHeld = (isDragCovered && !isDragStart)
+                                    || (!isResizingThisNote && Boolean(heldByNote));
+                                  const noteEndStep = isDragCovered
+                                    ? dragOnRow.startStep + dragOnRow.curLen - 1
+                                    : (coveringNote && !isResizingThisNote
+                                        ? coveringNote.step + (coveringNote.lengthSteps || 1) - 1
+                                        : -1);
+                                  const isEnd = (showStart || showHeld) && stepIdx === noteEndStep;
+
                                   return (
                                     <button
                                       key={colIdx}
                                       type="button"
                                       disabled={!inRange}
-                                      className={`jam-roll-cell ${exactNote ? "is-start" : ""} ${heldByNote ? "is-held" : ""} ${isPlayhead ? "is-head" : ""} ${colIdx % 4 === 0 ? "is-beat" : ""}`}
-                                      onClick={() => {
-                                        const targetStep = heldByNote ? heldByNote.step : stepIdx;
-                                        emit(FRONTEND_EVENTS.jamTogglePolyNote, {
-                                          lane: laneIdx,
-                                          pattern: activePattern,
-                                          step: targetStep,
-                                          note: midiNote,
-                                          lengthSteps: pianoRollBrushLen,
-                                          velocity: 105,
-                                        });
+                                      className={`jam-roll-cell ${showStart ? "is-start" : ""} ${showHeld ? "is-held" : ""} ${isEnd ? "is-end" : ""} ${isPlayhead ? "is-head" : ""} ${colIdx % 4 === 0 ? "is-beat" : ""}`}
+                                      onPointerDown={(e) => {
+                                        if (!inRange || e.button !== 0) return;
+                                        e.preventDefault();
+                                        if (coveringNote) {
+                                          setRollDrag({
+                                            lane: laneIdx,
+                                            pattern: activePattern,
+                                            note: midiNote,
+                                            startStep: coveringNote.step,
+                                            curLen: Math.max(1, stepIdx - coveringNote.step + 1),
+                                            mode: "resize",
+                                            clickedStart: Boolean(exactNote),
+                                            moved: !exactNote,
+                                          });
+                                        } else {
+                                          setRollDrag({
+                                            lane: laneIdx,
+                                            pattern: activePattern,
+                                            note: midiNote,
+                                            startStep: stepIdx,
+                                            curLen: 1,
+                                            mode: "draw",
+                                            clickedStart: false,
+                                            moved: false,
+                                          });
+                                        }
                                       }}
-                                      title={`${formatMidiNote(midiNote)} · Step ${stepIdx + 1}`}
+                                      onPointerEnter={() => {
+                                        if (!rollDrag || !inRange) return;
+                                        if (rollDrag.lane !== laneIdx || rollDrag.note !== midiNote) return;
+                                        const nextLen = Math.max(1, Math.min(patLen - rollDrag.startStep, stepIdx - rollDrag.startStep + 1));
+                                        setRollDrag((prev) => (prev
+                                          ? { ...prev, curLen: nextLen, moved: true }
+                                          : null));
+                                      }}
+                                      title={`${formatMidiNote(midiNote)}${drumHint ? ` (${drumHint})` : ""} · Step ${stepIdx + 1} — drag right/left to extend or shorten`}
                                     />
                                   );
                                 })}
