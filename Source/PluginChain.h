@@ -198,6 +198,24 @@ public:
         return MidiChannelFilter::accepts (midiChannelsMask.load (std::memory_order_acquire), channel);
     }
 
+    // Standalone per-MIDI-device routing: which physical MIDI input
+    // device feeds this chain (by name, e.g. "Keystep 37"), or "" for
+    // All MIDI Devices. The name is message-thread state; the processor
+    // resolves it to midiInputDeviceIndex whenever the enabled-device
+    // list or the chain setting changes: -1 = all devices (empty name),
+    // >= 0 = index into the enabled-device list, -2 = pinned to a device
+    // that is not currently enabled/connected (silent — see
+    // BluePrinterAudioProcessor::resolveChainMidiDeviceIndices). In a
+    // DAW host the index is ignored entirely (hosts merge MIDI inputs).
+    const juce::String& getMidiInputDevice() const { return midiInputDevice; }
+    void setMidiInputDevice (const juce::String& deviceName)
+    {
+        midiInputDevice = deviceName;
+        midiInputDeviceIndex.store (-1, std::memory_order_release);
+    }
+    int getMidiInputDeviceIndex() const { return midiInputDeviceIndex.load (std::memory_order_acquire); }
+    void setMidiInputDeviceIndex (int index) { midiInputDeviceIndex.store (index, std::memory_order_release); }
+
     // Add a .vst3 file to the end of the chain. Returns the new slot
     // index, or -1 on failure (outError is set). Skips plugins that are
     // in the library's blocklist.
@@ -545,6 +563,8 @@ private:
     std::atomic<bool>    monitorSolo { false };
     std::atomic<bool>    monitorMuted { false };
     std::atomic<uint16_t> midiChannelsMask { 0xFFFF };
+    juce::String midiInputDevice;                // message-thread name, "" = All MIDI
+    std::atomic<int> midiInputDeviceIndex { -1 }; // audio-thread read, processor-resolved
 
     mutable juce::CriticalSection lock;
 

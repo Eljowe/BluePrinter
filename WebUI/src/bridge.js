@@ -242,6 +242,7 @@ export const FRONTEND_EVENTS = {
   setChainMonitorSolo: "frontendSetChainMonitorSolo",
   setChainMonitorMute: "frontendSetChainMonitorMute",
   setChainMidiChannels: "frontendSetChainMidiChannels",
+  setChainMidiInputDevice: "frontendSetChainMidiInputDevice",
   // Organisational colour for a chain: { chain, color } where color is
   // one of the 8 palette keys or "" to clear.
   setChainColor: "frontendSetChainColor",

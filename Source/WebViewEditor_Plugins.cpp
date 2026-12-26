@@ -219,6 +219,16 @@ void BluePrinterWebViewEditor::emitVst3ChainSnapshot()
         chainsArray.add (chain->getChainState());
     obj->setProperty ("chains", chainsArray);
 
+    // Enabled standalone MIDI input devices (router order) for the
+    // per-chain device picker. Each chain's own "midiInputDevice" rides
+    // getChainState(); empty in DAW hosts (no per-device routing there).
+    {
+        juce::Array<juce::var> midiDevices;
+        for (const auto& name : audioProcessor.getAvailableMidiInputDevices())
+            midiDevices.add (name);
+        obj->setProperty ("midiInputDevices", midiDevices);
+    }
+
     // The cached scan result is owned by the shared Vst3Library so it
     // survives host save/load. Reading it here means the "Available
     // plugins" list is restored on launch without re-walking the
@@ -452,6 +462,14 @@ void BluePrinterWebViewEditor::handleSetChainMidiChannels (const juce::var& data
     }
     if (chainId.isNotEmpty())
         audioProcessor.setChainMidiChannels (chainId, mask);
+}
+
+void BluePrinterWebViewEditor::handleSetChainMidiInputDevice (const juce::var& data)
+{
+    const auto chainId = getStringProp (data, "chain", {});
+    const auto device = getStringProp (data, "device", {});
+    if (chainId.isNotEmpty() && audioProcessor.setChainMidiInputDevice (chainId, device))
+        emitVst3ChainSnapshot();
 }
 
 void BluePrinterWebViewEditor::handleSaveChainPreset (const juce::var& data)

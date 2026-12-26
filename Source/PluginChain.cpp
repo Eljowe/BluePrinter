@@ -904,6 +904,7 @@ juce::var PluginChain::getChainState() const
         if ((midiMask & (1u << (ch - 1))) != 0)
             midiChannels.add (ch);
     obj->setProperty ("midiChannels", midiChannels);
+    obj->setProperty ("midiInputDevice", midiInputDevice);
 
     const juce::ScopedLock sl (lock);
     juce::Array<juce::var> slotArray;
@@ -984,6 +985,14 @@ void PluginChain::setChainState (const juce::var& state, juce::String& outError)
     if (obj->hasProperty ("monitorMuted"))
         monitorMuted.store (static_cast<bool> (obj->getProperty ("monitorMuted")),
                             std::memory_order_release);
+
+    // Standalone per-device MIDI routing. Absent in states saved before
+    // the field existed: "" (All MIDI Devices). The index is processor-
+    // resolved once the enabled-device list is known.
+    if (obj->hasProperty ("midiInputDevice"))
+        setMidiInputDevice (obj->getProperty ("midiInputDevice").toString());
+    else
+        setMidiInputDevice ({});
 
     juce::StringArray failedPaths;
     queueSlotsFromState (obj->getProperty ("slots"), failedPaths);

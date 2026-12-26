@@ -343,6 +343,8 @@ function ChainPanel({
   monitorSolo,
   monitorMuted,
   midiChannels,
+  midiInputDevice = "",
+  midiInputDevices = [],
   slots,
   pending,
   available,
@@ -460,6 +462,13 @@ function ChainPanel({
     });
   };
 
+  // Standalone per-device MIDI routing: "" = All MIDI Devices, otherwise
+  // the named physical input device (see the device <select> by the Ch
+  // button). Only offered when more than one device is enabled.
+  const changeMidiInputDevice = (device) => {
+    emit(FRONTEND_EVENTS.setChainMidiInputDevice, { chain, device });
+  };
+
   const commitName = () => {
     const trimmed = nameDraft.trim();
     if (trimmed && trimmed !== name) emit(FRONTEND_EVENTS.renameChain, { chain, name: trimmed });
@@ -489,6 +498,9 @@ function ChainPanel({
     : midiCount >= 16 ? "all MIDI"
     : midiCount === 0 ? "MIDI none"
     : `MIDI ${sortedNumbers(midiChannels).join(",")}`;
+
+  const midiDeviceValue = typeof midiInputDevice === "string" ? midiInputDevice : "";
+  const midiDeviceMissing = midiDeviceValue !== "" && !midiInputDevices.includes(midiDeviceValue);
   const totalPlugins = slots.length + pending;
   const pluginLabel = pending > 0
     ? `${totalPlugins} plugin${totalPlugins === 1 ? "" : "s"} restoring…`
@@ -666,6 +678,23 @@ function ChainPanel({
           >
             Ch
           </button>
+          {wantsMidi && midiInputDevices.length > 1 ? (
+            <select
+              className="fx-midi-device-select"
+              value={midiDeviceValue}
+              onChange={(e) => changeMidiInputDevice(e.target.value)}
+              title="MIDI input device for this chain (standalone)"
+              aria-label="Chain MIDI input device"
+            >
+              <option value="">All MIDI</option>
+              {midiDeviceMissing ? (
+                <option value={midiDeviceValue}>{midiDeviceValue} (not connected)</option>
+              ) : null}
+              {midiInputDevices.map((device) => (
+                <option key={device} value={device}>{device}</option>
+              ))}
+            </select>
+          ) : null}
         </div>
 
         <div className="fx-routing-right" role="group" aria-label="Chain mix flags">
@@ -873,6 +902,7 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
   // chainLevels (from the 30 Hz transport push) carries the live meters:
   //   [{ chain, level, peak }, ...]
   const chains = Array.isArray(chainState?.chains) ? chainState.chains : [];
+  const midiInputDevices = Array.isArray(chainState?.midiInputDevices) ? chainState.midiInputDevices : [];
   const outputChannels = Math.max(1, Number(chainState?.outputChannels) || 2);
   const available = Array.isArray(availablePlugins) ? availablePlugins : [];
   const openEditors = Array.isArray(chainState?.openEditors) ? chainState.openEditors : [];
@@ -1001,6 +1031,8 @@ export function PluginChain({ chainState, inputChannels, chainLevels, availableP
                   monitorSolo={Boolean(chain.monitorSolo)}
                   monitorMuted={Boolean(chain.monitorMuted)}
                   midiChannels={Array.isArray(chain.midiChannels) ? chain.midiChannels : ALL_MIDI_CHANNELS}
+                  midiInputDevice={typeof chain.midiInputDevice === "string" ? chain.midiInputDevice : ""}
+                  midiInputDevices={midiInputDevices}
                   slots={Array.isArray(chain.slots) ? chain.slots : []}
                   pending={Number(chain.pending) || 0}
                   available={available}

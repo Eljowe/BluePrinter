@@ -1702,6 +1702,11 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             if (owner != nullptr)
                 owner->handleSetChainMidiChannels (data);
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendSetChainMidiInputDeviceEvent, [owner](juce::var data)
+        {
+            if (owner != nullptr)
+                owner->handleSetChainMidiInputDevice (data);
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendSetChainColorEvent, [owner](juce::var data)
         {
             if (owner != nullptr)

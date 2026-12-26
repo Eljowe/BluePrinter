@@ -108,6 +108,16 @@ if(APPLE)
     target_compile_definitions(BluePrinter PRIVATE JUCE_PLUGINHOST_AU=1)
 endif()
 
+# Custom standalone app shell (Source/StandaloneApp.cpp): unlocks 32-in/32-out
+# hardware channels in the Audio/MIDI Settings dialog and lock-free
+# per-MIDI-device routing, which stock JUCE caps at the default 7.1 bus and
+# merges into one stream. Standalone target only — the VST3/AU wrappers keep
+# the stock entry point and never see the custom-app define.
+if(TARGET BluePrinter_Standalone)
+    target_compile_definitions(BluePrinter_Standalone PRIVATE JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1)
+    target_sources(BluePrinter_Standalone PRIVATE Source/StandaloneApp.cpp)
+endif()
+
 target_link_libraries(BluePrinter PRIVATE
     juce::juce_audio_basics
     juce::juce_audio_devices

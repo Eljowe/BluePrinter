@@ -57,7 +57,7 @@ channel width:**
 
 | Dimension | Current Support | Notes & Edge Cases |
 | --- | --- | --- |
-| **Audio Interfaces** | 1–32 IN / 1–32 OUT (independent) | Mono USB interfaces, 2×2, 4×4, 8×8, 16–32ch mixers/Dante. Note: JUCE's stock `StandaloneFilterWindow` caps its Audio/MIDI Settings channel picker at the declared default bus size (8ch / 7.1); DAWs and custom standalone wrappers can open up to 32ch. |
+| **Audio Interfaces** | 1–32 IN / 1–32 OUT (independent) | Mono USB interfaces, 2×2, 4×4, 8×8, 16–32ch mixers/Dante. JUCE's stock `StandaloneFilterWindow` caps its Audio/MIDI Settings channel picker at the declared default bus size (8ch / 7.1); BluePrinter's custom standalone wrapper opens the full 1–32ch range, and DAWs negotiate any layout up to 32ch. |
 | **Audio Drivers** | Windows: ASIO (incl. FlexASIO), WASAPI, DirectSound; macOS: CoreAudio / Aggregate; Linux: ALSA / PipeWire / JACK | `JUCE_ASIO=1` on Windows; block-size chunking handles arbitrary/oversized host buffers safely. |
 | **VST3 Effects** | Mono (1/1), Mono→Stereo (1/2), Stereo (2/2), Sidechain (4/2), Surround (up to 32ch) | Per-slot `slotBuffer` adapter prevents channel-count assertions and mono hard-panning. |
 | **VST3 Instruments** | 0-in/2-out synths, 0-in/16–32-out multi-out samplers | Per-slot adapter allocates full output count, clears input buffer, and routes main stereo out. |
@@ -80,9 +80,26 @@ channel width:**
    - Added persisted `clickOutputChannelOffset` (`frontendSetClickOutput`) and a **Click Out** pair
      selector (`1-2`, `3-4`, `5-6`, …) in the Click sound popover when `outputChannels > 2`, with
      automatic fallback to `Out 1-2` on stereo devices.
+4. **Custom Standalone wrapper (`JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1`, `Source/StandaloneApp.cpp`)**:
+   - Standalone target only (CMake `target_compile_definitions`/`target_sources` on
+     `BluePrinter_Standalone`); VST3/AU keep the stock entry point. The app shell mirrors
+     `juce::StandaloneFilterApp` with identical `PropertiesFile` options, so existing
+     `BluePrinter.settings` files load unchanged.
+   - **Up to 32 IN / 32 OUT hardware channels**: the holder declares a `{32, 32}` channel
+     configuration and `BluePrinterStandaloneFilterWindow` intercepts **Options → Audio/MIDI
+     Settings** (JUCE's `showAudioSettingsDialog()` is non-virtual and caps at the processor's
+     default 7.1 layout), opening an `AudioDeviceSelectorComponent` limited to
+     `0..ChainRouting::maxBusChannels` per direction.
+   - **Lock-free per-MIDI-device routing**: `StandaloneMidiRouter` unregisters the stock
+     `AudioProcessorPlayer` merged feed and registers itself per enabled MIDI input device,
+     tagging events with their enabled-list index into the processor's `AbstractFifo` ring.
+     `processBlockChunk` drains the FIFO, merges all events into `midiMessages` (so
+     `MidiControllerMap` and Jam record see every device, with consumed footswitch messages
+     reconciled out of the tagged copies), and device-pinned chains — `midiInputDevice`
+     persisted per chain, `""` = All MIDI Devices, picked in the chain panel when >1 device
+     is enabled — copy only their device's events (then the channel mask as usual). A
+     pinned-but-absent device resolves to silent, never to All.
 
 ### Remaining
-1. **Custom Standalone wrapper (`JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP`)**:
-   - Unlocks two stock-JUCE standalone limits: (a) exposing >8 hardware channels in the standalone
-     Audio/MIDI Settings dialog for 16/32ch interfaces, and (b) per-MIDI-device routing (stock
-     `AudioProcessorPlayer` merges all MIDI inputs into one stream).
+
+Nothing currently scheduled in this area.

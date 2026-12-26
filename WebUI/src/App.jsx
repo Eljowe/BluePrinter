@@ -262,6 +262,7 @@ export default function App() {
       available: [],
       defaultFolder: "",
       inputChannels: 2,
+      midiInputDevices: [],
       restoring: false,
       restoreError: "",
       quarantine: [],
@@ -905,6 +906,7 @@ export default function App() {
           monitorSolo: Boolean(base.monitorSolo),
           monitorMuted: Boolean(base.monitorMuted),
           midiChannels,
+          midiInputDevice: typeof base.midiInputDevice === "string" ? base.midiInputDevice : (fallback?.midiInputDevice ?? ""),
           pending: Number(base.pending ?? 0),
           slots: Array.isArray(base.slots) ? base.slots : [],
         };
@@ -939,6 +941,7 @@ export default function App() {
           available,
           defaultFolder,
           inputChannels,
+          midiInputDevices: Array.isArray(payload.midiInputDevices) ? payload.midiInputDevices : prev.midiInputDevices,
           restoring: payload.restoring !== undefined ? Boolean(payload.restoring) : prev.restoring,
           restoreError: typeof payload.restoreError === "string" ? payload.restoreError : prev.restoreError,
           quarantine: Array.isArray(payload.quarantine) ? payload.quarantine : prev.quarantine,
@@ -1686,6 +1689,7 @@ export default function App() {
                   openEditors: vst3.openEditors,
                   chainPresets: vst3.chainPresets,
                   restoring: vst3.restoring,
+                  midiInputDevices: vst3.midiInputDevices,
                 }}
                 inputChannels={vst3.inputChannels}
                 chainLevels={transport.chainLevels}

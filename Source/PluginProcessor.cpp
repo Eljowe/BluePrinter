@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <set>
 #include <thread>
 
@@ -1161,6 +1162,78 @@ bool BluePrinterAudioProcessor::setChainMidiChannels (const juce::String& chainI
     return false;
 }
 
+bool BluePrinterAudioProcessor::setChainMidiInputDevice (const juce::String& chainId, const juce::String& deviceName)
+{
+    if (auto* chain = getChainById (chainId))
+    {
+        chain->setMidiInputDevice (deviceName);
+        resolveChainMidiDeviceIndices();
+        persistPluginChain();
+        listeners.call ([](Listener& l) { l.pluginChainChanged(); });
+        return true;
+    }
+    return false;
+}
+
+void BluePrinterAudioProcessor::resolveChainMidiDeviceIndices()
+{
+    const juce::ScopedLock sl (chainLock);
+    for (auto& chain : chains)
+    {
+        const auto& name = chain->getMidiInputDevice();
+        // Empty name = All MIDI Devices (-1). A named device that is not
+        // in the enabled list (unplugged, or disabled in the standalone
+        // Audio/MIDI Settings) resolves to -2: the chain stays silent
+        // instead of silently falling back to every other device.
+        // (StringArray::indexOf alone would give -1 for "not found",
+        // which here must mean -2, not All.)
+        int resolved = -1;
+        if (name.isNotEmpty())
+        {
+            resolved = availableMidiInputDevices.indexOf (name);
+            if (resolved < 0)
+                resolved = -2;
+        }
+        chain->setMidiInputDeviceIndex (resolved);
+    }
+}
+
+void BluePrinterAudioProcessor::setStandaloneMidiRouterActive (bool active)
+{
+    // No FIFO reset on deactivate: AbstractFifo::reset() is not safe
+    // against a concurrent audio-thread drain. Deactivation only
+    // happens while the standalone shell is being torn down, so any
+    // undrained events are simply abandoned.
+    standalonePerDeviceMidiActive.store (active, std::memory_order_release);
+}
+
+void BluePrinterAudioProcessor::setAvailableMidiInputDevices (const juce::StringArray& names)
+{
+    availableMidiInputDevices = names;
+    resolveChainMidiDeviceIndices();
+}
+
+juce::StringArray BluePrinterAudioProcessor::getAvailableMidiInputDevices() const
+{
+    return availableMidiInputDevices;
+}
+
+void BluePrinterAudioProcessor::pushStandaloneMidiMessage (int deviceIndex, const juce::MidiMessage& msg)
+{
+    // Called from MIDI device threads (standalone router only). SPSC
+    // lock-free write; on overflow the event is dropped rather than
+    // blocking the device thread.
+    int start1, size1, start2, size2;
+    standaloneMidiFifo.prepareToWrite (1, start1, size1, start2, size2);
+    if (size1 + size2 > 0)
+    {
+        auto& slot = standaloneMidiRing[static_cast<size_t> (size1 > 0 ? start1 : start2)];
+        slot.msg = msg;
+        slot.deviceIndex = deviceIndex;
+        standaloneMidiFifo.finishedWrite (1);
+    }
+}
+
 BluePrinterAudioProcessor::~BluePrinterAudioProcessor()
 {
     // Flag any in-flight detached analysis thread: its callAsync continuation
@@ -1677,10 +1750,68 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         chainSnapshotGeneration.fetch_add (1, std::memory_order_release);
     }
 
+    // 1a-midi0. Standalone per-device MIDI (custom standalone app only —
+    // the flag is never set in DAW hosts, so the host path below is
+    // untouched). Drain the router's lock-free FIFO into this block:
+    // every event joins midiMessages at sample 0 (so MidiControllerMap
+    // and the Jam record see all devices), and the tagged copies feed
+    // device-pinned chains in the chain loop. Survivor flags are
+    // reconciled after the controller-map filter in 1a-midi.
+    const bool standaloneMidiThisBlock = standalonePerDeviceMidiActive.load (std::memory_order_acquire);
+    blockTaggedMidiCount = 0;
+    if (standaloneMidiThisBlock)
+    {
+        int start1, size1, start2, size2;
+        standaloneMidiFifo.prepareToRead (standaloneMidiRingCapacity, start1, size1, start2, size2);
+        blockTaggedMidiCount = juce::jmin (size1 + size2, standaloneMidiRingCapacity);
+        int out = 0;
+        for (int i = 0; i < size1 && out < blockTaggedMidiCount; ++i, ++out)
+            blockTaggedMidi[static_cast<size_t> (out)] = standaloneMidiRing[static_cast<size_t> (start1 + i)];
+        for (int i = 0; i < size2 && out < blockTaggedMidiCount; ++i, ++out)
+            blockTaggedMidi[static_cast<size_t> (out)] = standaloneMidiRing[static_cast<size_t> (start2 + i)];
+        standaloneMidiFifo.finishedRead (blockTaggedMidiCount);
+
+        for (int i = 0; i < blockTaggedMidiCount; ++i)
+        {
+            midiMessages.addEvent (blockTaggedMidi[static_cast<size_t> (i)].msg, 0);
+            blockTaggedMidiSurvived[static_cast<size_t> (i)] = true;
+        }
+    }
+
     // 1a-midi. Universal MIDI footswitch Learn & auto-consume (0070/0071).
     // Matched footswitch messages are stripped before any synth chain sees
     // them; triggered actions are queued lock-free for timerCallback().
     midiControllerMap.processMidiBuffer (midiMessages, midiFilterScratch);
+
+    // Reconcile the tagged standalone events with the controller-map
+    // survivors. processMidiBuffer swaps midiMessages to the survivors
+    // only (order preserved, content-based stripping), so a greedy
+    // subsequence match on raw message bytes marks exactly which tagged
+    // events survived — device-pinned chains then never resurrect
+    // footswitch traffic the map consumed. (Identical duplicates are
+    // stripped content-deterministically, so the greedy match is exact
+    // except for the Learn-capture single-message edge.)
+    if (blockTaggedMidiCount > 0)
+    {
+        juce::MidiBuffer::Iterator it (midiMessages);
+        juce::MidiMessage survivorMsg;
+        int survivorPos = 0;
+        bool haveSurvivor = it.getNextEvent (survivorMsg, survivorPos);
+        for (int i = 0; i < blockTaggedMidiCount; ++i)
+        {
+            auto& tagged = blockTaggedMidi[static_cast<size_t> (i)];
+            bool survived = false;
+            if (haveSurvivor
+                && tagged.msg.getRawDataSize() == survivorMsg.getRawDataSize()
+                && std::memcmp (tagged.msg.getRawData(), survivorMsg.getRawData(),
+                                static_cast<size_t> (tagged.msg.getRawDataSize())) == 0)
+            {
+                survived = true;
+                haveSurvivor = it.getNextEvent (survivorMsg, survivorPos);
+            }
+            blockTaggedMidiSurvived[static_cast<size_t> (i)] = survived;
+        }
+    }
 
     // Snapshot the pre-rendered song mix for this block. Same try-lock
     // discipline as the chain snapshot: never block the audio thread; a
@@ -1976,7 +2107,34 @@ void BluePrinterAudioProcessor::processBlockChunk (juce::AudioBuffer<float>& buf
         // exceed either budget is skipped. Assigning the MidiBuffer outright
         // would reallocate whenever the host block is denser than the scratch.
         // The chain's MIDI channel filter is applied here too.
+        // Standalone per-device routing: a chain pinned to a specific
+        // MIDI input device (index >= 0) copies only that device's
+        // surviving events this block; -2 (pinned device not enabled)
+        // stays silent. Unpinned chains (-1), and every chain in a DAW
+        // host, take the merged-buffer copy below unchanged.
+        const int chainDeviceIndex = chain->getMidiInputDeviceIndex();
         chainMidiScratch.clear();
+        if (standaloneMidiThisBlock && chainDeviceIndex >= 0)
+        {
+            int copied = 0;
+            int bytes  = 0;
+            for (int i = 0; i < blockTaggedMidiCount; ++i)
+            {
+                const auto& tagged = blockTaggedMidi[static_cast<size_t> (i)];
+                if (! blockTaggedMidiSurvived[static_cast<size_t> (i)]
+                    || tagged.deviceIndex != chainDeviceIndex)
+                    continue;
+
+                const int cost = tagged.msg.getRawDataSize() + 6;
+                if (copied >= maxChainMidiEvents || bytes + cost > maxChainMidiBytes)
+                    continue;
+
+                chainMidiScratch.addEvent (tagged.msg, 0);
+                ++copied;
+                bytes += cost;
+            }
+        }
+        else if (! (standaloneMidiThisBlock && chainDeviceIndex <= -2))
         {
             int copied = 0;
             int bytes  = 0;
@@ -4319,6 +4477,11 @@ void BluePrinterAudioProcessor::applyChainState (const juce::var& state, juce::S
     persistingPluginChain.store (true, std::memory_order_release);
 
     chainStatePersistence->applyState (state, outError);
+
+    // Restored chains carry their saved midiInputDevice names; resolve
+    // them against the standalone enabled-device list (if the router
+    // has published one) now that the chain list is final.
+    resolveChainMidiDeviceIndices();
 
     restoreActive = false;
 

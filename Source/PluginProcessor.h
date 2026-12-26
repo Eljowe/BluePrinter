@@ -35,6 +35,7 @@
 #include "LiveRig.h"
 #include "StepSequencer.h"
 #include "MultiTrackLooper.h"
+#include <array>
 #include <deque>
 #include <map>
 #include <set>
@@ -320,6 +321,20 @@ public:
     bool setChainMonitorSolo (const juce::String& chainId, bool solo);
     bool setChainMonitorMute (const juce::String& chainId, bool muted);
     bool setChainMidiChannels (const juce::String& chainId, uint16_t mask);
+
+    // Standalone per-MIDI-device routing (custom standalone app only;
+    // inert in DAW hosts, where one merged MIDI stream arrives).
+    // setChainMidiInputDevice pins a chain to a named MIDI input device
+    // ("" = All MIDI Devices), persists, and re-resolves the chain's
+    // audio-thread device index. The standalone app's router publishes
+    // the enabled device names via setAvailableMidiInputDevices and
+    // feeds events through pushStandaloneMidiMessage while
+    // setStandaloneMidiRouterActive(true) holds.
+    bool setChainMidiInputDevice (const juce::String& chainId, const juce::String& deviceName);
+    void setStandaloneMidiRouterActive (bool active);
+    void setAvailableMidiInputDevices (const juce::StringArray& names);
+    juce::StringArray getAvailableMidiInputDevices() const;
+    void pushStandaloneMidiMessage (int deviceIndex, const juce::MidiMessage& msg);
 
     // Toggle whether a chain's plugins receive the MIDI buffer ("MIDI"
     // toggle in the chain panel). Persists to user state and notifies
@@ -899,6 +914,12 @@ private:
     // The full per-block body, split out so processBlock can run an oversized
     // host block as sub-chunks of preparedBlockSize (see processBlock).
     void processBlockChunk (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midiMessages);
+
+    // Message thread: resolve every chain's midiInputDevice name against
+    // the cached enabled-device list into its atomic audio-thread index
+    // (-1 = all devices, >= 0 = enabled-list index, -2 = pinned device
+    // not enabled/connected, silent).
+    void resolveChainMidiDeviceIndices();
     // Signals detached analysis threads that the processor is being destroyed;
     // their callAsync continuations check it before touching `this`. Shared so
     // a worker that outlives the processor still owns a valid flag to read.
@@ -1102,6 +1123,30 @@ private:
     // audio thread never allocates (both are ensureSize'd in prepareToPlay
     // and filled with a bounded event/byte budget per block).
     juce::MidiBuffer chainMidiFiltered;
+
+    // Standalone per-MIDI-device routing (custom standalone app). The
+    // app's router thread pushes tagged events into the lock-free
+    // AbstractFifo ring; processBlockChunk drains it at block rate into
+    // blockTaggedMidi (audio thread only). Inactive in DAW hosts: the
+    // flag is set only by Source/StandaloneApp.cpp's router, so the host
+    // path (merged midiMessages) is byte-identical to before.
+    struct TaggedMidiEvent
+    {
+        juce::MidiMessage msg;
+        int deviceIndex = -1; // index into availableMidiInputDevices, -1 = unknown/all
+    };
+    static constexpr int standaloneMidiRingCapacity = 512;
+    juce::AbstractFifo standaloneMidiFifo { standaloneMidiRingCapacity };
+    std::array<TaggedMidiEvent, standaloneMidiRingCapacity> standaloneMidiRing;
+    std::atomic<bool> standalonePerDeviceMidiActive { false };
+    // Drained-this-block tagged copies + which of them survived the
+    // MidiControllerMap filter (see processBlockChunk). Audio thread only.
+    std::array<TaggedMidiEvent, standaloneMidiRingCapacity> blockTaggedMidi;
+    std::array<bool, standaloneMidiRingCapacity> blockTaggedMidiSurvived {};
+    int blockTaggedMidiCount = 0;
+    // Message-thread cache of the enabled standalone MIDI input device
+    // names (router order); resolveChainMidiDeviceIndices reads it.
+    juce::StringArray availableMidiInputDevices;
     // Per-chunk MIDI buffers for the oversized-block sub-chunking path in
     // processBlock: chunkMidiIn is the chunk-local input buffer (built per
     // chunk on the chunk's own timeline), chunkMidiOut accumulates the
