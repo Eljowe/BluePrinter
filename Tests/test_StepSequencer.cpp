@@ -562,3 +562,96 @@ BP_TEST (JamSetStore_richMetadataRoundTripAndBackwardCompat)
 
     dir.deleteRecursively();
 }
+
+BP_TEST (StepSequencer_patternChainAdvancesAfterBarCounts)
+{
+    StepSequencer seq;
+    // A plays 1 bar, B plays 2 bars, C/D are skipped in the chain.
+    seq.setPatternChainBars (0, 1);
+    seq.setPatternChainBars (1, 2);
+    seq.setPatternChainBars (2, 0);
+    seq.setPatternChainBars (3, 0);
+    seq.setPatternChainEnabled (true);
+    BP_CHECK (seq.isPatternChainEnabled());
+
+    seq.setRunning (true);
+    seq.resetPhase();
+
+    // 120 BPM at 48 kHz -> 1 bar = 96000 samples. advanceTo stops exactly at
+    // the target sample, so a bar boundary at the target is only processed
+    // once the next block (starting at that sample) has run.
+    int64_t pos = 0;
+    const auto advanceTo = [&] (int64_t target)
+    {
+        while (pos < target)
+        {
+            const int n = static_cast<int> (juce::jmin<int64_t> (512, target - pos));
+            seq.advanceBlock (pos, n, 48000.0, 120.0, nullptr);
+            pos += n;
+        }
+    };
+
+    // Bar 0: pattern A (its 1 bar).
+    advanceTo (96000);
+    BP_CHECK_EQ (seq.getActivePattern(), 0);
+    // Bar 1: crossing sample 96000 advances A -> B.
+    advanceTo (96512);
+    BP_CHECK_EQ (seq.getActivePattern(), 1);
+    // Bar 2: B's second bar — the step-32 boundary only counts 1 of B's 2 bars.
+    advanceTo (192000);
+    BP_CHECK_EQ (seq.getActivePattern(), 1);
+    advanceTo (192512);
+    BP_CHECK_EQ (seq.getActivePattern(), 1);
+    // Bar 3: B has played 2 bars, so the chain wraps back to A.
+    advanceTo (288000);
+    BP_CHECK_EQ (seq.getActivePattern(), 1);
+    advanceTo (288512);
+    BP_CHECK_EQ (seq.getActivePattern(), 0);
+    // Bar 4: A again plays its single bar before advancing to B.
+    advanceTo (384000);
+    BP_CHECK_EQ (seq.getActivePattern(), 0);
+    advanceTo (384512);
+    BP_CHECK_EQ (seq.getActivePattern(), 1);
+}
+
+BP_TEST (StepSequencer_patternChainSerializationRoundTrip)
+{
+    StepSequencer seq;
+    seq.setPatternChainEnabled (true);
+    seq.setPatternChainBars (0, 3);
+    seq.setPatternChainBars (1, 1);
+    seq.setPatternChainBars (2, 99);  // clamped to 16
+    seq.setPatternChainBars (3, -5);  // clamped to 0
+    BP_CHECK_EQ (seq.getPatternChainBars (0), 3);
+    BP_CHECK_EQ (seq.getPatternChainBars (1), 1);
+    BP_CHECK_EQ (seq.getPatternChainBars (2), 16);
+    BP_CHECK_EQ (seq.getPatternChainBars (3), 0);
+    // Out-of-range patterns are ignored / read back as 0.
+    seq.setPatternChainBars (4, 5);
+    seq.setPatternChainBars (-1, 5);
+    BP_CHECK_EQ (seq.getPatternChainBars (4), 0);
+    BP_CHECK_EQ (seq.getPatternChainBars (-1), 0);
+
+    const auto saved = seq.toVar();
+    StepSequencer restored;
+    restored.fromVar (saved);
+    BP_CHECK (restored.isPatternChainEnabled());
+    BP_CHECK_EQ (restored.getPatternChainBars (0), 3);
+    BP_CHECK_EQ (restored.getPatternChainBars (1), 1);
+    BP_CHECK_EQ (restored.getPatternChainBars (2), 16);
+    BP_CHECK_EQ (restored.getPatternChainBars (3), 0);
+
+    // Backward compatible: a state without chain fields restores the defaults
+    // (disabled, { 2, 2, 0, 0 }) even over a sequencer that had them changed.
+    StepSequencer legacyRestored;
+    legacyRestored.setPatternChainEnabled (true);
+    legacyRestored.setPatternChainBars (0, 9);
+    auto* legacyObj = new juce::DynamicObject();
+    legacyObj->setProperty ("version", 1);
+    legacyRestored.fromVar (juce::var (legacyObj));
+    BP_CHECK (! legacyRestored.isPatternChainEnabled());
+    BP_CHECK_EQ (legacyRestored.getPatternChainBars (0), 2);
+    BP_CHECK_EQ (legacyRestored.getPatternChainBars (1), 2);
+    BP_CHECK_EQ (legacyRestored.getPatternChainBars (2), 0);
+    BP_CHECK_EQ (legacyRestored.getPatternChainBars (3), 0);
+}

@@ -872,6 +872,34 @@ juce::WebBrowserComponent::Options makeWebViewOptions(BluePrinterAudioProcessor&
             if (auto* obj = data.getDynamicObject())
                 processor.jamQueuePattern (static_cast<int> (obj->getProperty ("pattern")));
         })
+        .withEventListener(BluePrinterWebViewEditor::frontendJamSetPatternChainEvent, [&processor](juce::var data)
+        {
+            if (auto* obj = data.getDynamicObject())
+            {
+                // Partial payload: { enabled?: bool, pattern?: int, bars?: int | int[4] }.
+                const bool hasEnabled = obj->hasProperty ("enabled");
+                const bool enabled = hasEnabled && static_cast<bool> (obj->getProperty ("enabled"));
+                if (auto* barsArr = obj->getProperty ("bars").getArray())
+                {
+                    if (hasEnabled)
+                        processor.jamSetPatternChain (true, enabled, -1, 0);
+                    const int count = juce::jmin (StepSequencer::maxPatterns, barsArr->size());
+                    for (int i = 0; i < count; ++i)
+                        processor.jamSetPatternChain (false, false, i,
+                                                      static_cast<int> ((*barsArr)[i]));
+                }
+                else if (obj->hasProperty ("pattern") && obj->hasProperty ("bars"))
+                {
+                    processor.jamSetPatternChain (hasEnabled, enabled,
+                                                  static_cast<int> (obj->getProperty ("pattern")),
+                                                  static_cast<int> (obj->getProperty ("bars")));
+                }
+                else if (hasEnabled)
+                {
+                    processor.jamSetPatternChain (true, enabled, -1, 0);
+                }
+            }
+        })
         .withEventListener(BluePrinterWebViewEditor::frontendJamToggleStepEvent, [&processor](juce::var data)
         {
             if (auto* obj = data.getDynamicObject())

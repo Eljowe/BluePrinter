@@ -12,6 +12,13 @@ juce::var BluePrinterAudioProcessor::getJamStateSnapshot() const
     obj->setProperty ("queuedPattern", stepSequencer.getQueuedPattern());
     obj->setProperty ("currentStep", stepSequencer.getCurrentStep());
     obj->setProperty ("recordArmedLane", stepSequencer.getRecordArmedLane());
+    obj->setProperty ("chainEnabled", stepSequencer.isPatternChainEnabled());
+    {
+        juce::Array<juce::var> chainBarsArr;
+        for (int i = 0; i < StepSequencer::maxPatterns; ++i)
+            chainBarsArr.add (stepSequencer.getPatternChainBars (i));
+        obj->setProperty ("chainBars", juce::var (chainBarsArr));
+    }
     obj->setProperty ("activeSetId", activeJamSetId);
     obj->setProperty ("activeSetName", activeJamSetName);
     obj->setProperty ("activeSetKey", activeJamSetKey);
@@ -114,6 +121,35 @@ void BluePrinterAudioProcessor::setJamRunning (bool enabled)
 void BluePrinterAudioProcessor::jamQueuePattern (int patternIndex)
 {
     stepSequencer.queuePattern (patternIndex);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetPatternChainEnabled (bool enabled)
+{
+    jamSetPatternChain (true, enabled, -1, 0);
+}
+
+void BluePrinterAudioProcessor::jamSetPatternChainBars (int patternIndex, int bars)
+{
+    jamSetPatternChain (false, false, patternIndex, bars);
+}
+
+void BluePrinterAudioProcessor::jamSetPatternChain (bool hasEnabled, bool enabled,
+                                                    int patternIndex, int bars)
+{
+    if (hasEnabled)
+        stepSequencer.setPatternChainEnabled (enabled);
+    if (patternIndex >= 0)
+        stepSequencer.setPatternChainBars (patternIndex, bars);
+    listeners.call ([](Listener& l) { l.jamStateChanged(); });
+}
+
+void BluePrinterAudioProcessor::jamSetPatternChain (
+    bool enabled, const std::array<int, StepSequencer::maxPatterns>& bars)
+{
+    stepSequencer.setPatternChainEnabled (enabled);
+    for (int i = 0; i < StepSequencer::maxPatterns; ++i)
+        stepSequencer.setPatternChainBars (i, bars[static_cast<size_t> (i)]);
     listeners.call ([](Listener& l) { l.jamStateChanged(); });
 }
 

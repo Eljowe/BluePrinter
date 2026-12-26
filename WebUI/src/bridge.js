@@ -278,6 +278,7 @@ export const FRONTEND_EVENTS = {
   getJamState: "frontendGetJamState",
   jamSetRunning: "frontendJamSetRunning",
   jamQueuePattern: "frontendJamQueuePattern",
+  jamSetPatternChain: "frontendJamSetPatternChain", // { enabled?: bool, pattern?: int, bars?: int }
   jamToggleStep: "frontendJamToggleStep",
   jamSetStep: "frontendJamSetStep",
   jamSetPatternLength: "frontendJamSetPatternLength",

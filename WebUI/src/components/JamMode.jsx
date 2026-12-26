@@ -10,6 +10,13 @@ import { NOTE_NAMES, ROLL_SCALES, formatMidiNote } from "./jamConstants";
 import { pitchClassFromName, snippetColor } from "../utils";
 
 const PATTERN_LABELS = ["A", "B", "C", "D"];
+// Pattern-chain bar counts cycle through these values on pill click
+// (0 = pattern skipped in the chain); right-click decrements numerically.
+const CHAIN_BAR_CYCLE = [0, 1, 2, 4, 8];
+function nextChainBars(current) {
+  const v = Number(current) || 0;
+  return CHAIN_BAR_CYCLE.find((x) => x > v) ?? 0;
+}
 const LOOP_STATE_LABELS = ["EMPTY", "ARMED", "REC", "PLAY", "DUB", "STOP"];
 function isEditableTarget(el) {
   if (!el) return false;
@@ -188,6 +195,17 @@ export function JamMode({
   const loopLanes = Array.isArray(jamState?.loopLanes) ? jamState.loopLanes : [];
   const sets = Array.isArray(jamState?.sets) ? jamState.sets : [];
   const seqLanes = Array.isArray(jamState?.sequencer?.lanes) ? jamState.sequencer.lanes : [];
+  // Pattern chaining: top-level snapshot fields, falling back to the
+  // sequencer sub-object (which carries the same values via toVar()).
+  const chainEnabled = Boolean(jamState?.chainEnabled ?? jamState?.sequencer?.chainEnabled);
+  const chainBarsSource = Array.isArray(jamState?.chainBars)
+    ? jamState.chainBars
+    : (Array.isArray(jamState?.sequencer?.chainBars) ? jamState.sequencer.chainBars : []);
+  const chainBars = PATTERN_LABELS.map((_, idx) => {
+    const fallback = idx < 2 ? 2 : 0;
+    const v = Number(chainBarsSource[idx] ?? fallback);
+    return Number.isFinite(v) ? Math.max(0, Math.min(16, Math.round(v))) : fallback;
+  });
 
   const chainLevels = useMemo(() => {
     const map = new Map();
@@ -637,8 +655,38 @@ export function JamMode({
                       learnAction={learnAction}
                       showLearn={showLearn}
                     />
+                    {chainEnabled ? (
+                      <button
+                        type="button"
+                        className={`jam-chain-bars-pill ${chainBars[idx] > 0 ? "is-on" : "is-off"}`}
+                        onClick={() => emit(FRONTEND_EVENTS.jamSetPatternChain, {
+                          pattern: idx,
+                          bars: nextChainBars(chainBars[idx]),
+                        })}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          emit(FRONTEND_EVENTS.jamSetPatternChain, {
+                            pattern: idx,
+                            bars: Math.max(0, chainBars[idx] - 1),
+                          });
+                        }}
+                        title={`Pattern ${lbl}: ${chainBars[idx] > 0 ? `${chainBars[idx]} bars` : "skipped"} in chain — click cycles 0 → 1 → 2 → 4 → 8 → 0, right-click decrements`}
+                        aria-label={`Pattern ${lbl} chain length ${chainBars[idx]} bars. Click to cycle, right-click to decrement.`}
+                      >
+                        {chainBars[idx] > 0 ? chainBars[idx] : "—"}
+                      </button>
+                    ) : null}
                   </span>
                 ))}
+                <button
+                  type="button"
+                  className={`stage-mini-btn jam-chain-toggle ${chainEnabled ? "is-on" : ""}`}
+                  aria-pressed={chainEnabled}
+                  onClick={() => emit(FRONTEND_EVENTS.jamSetPatternChain, { enabled: !chainEnabled })}
+                  title="Pattern chain: auto-advance A → B → C → D after each pattern's bar count (0 = skip). A manual pattern queue still wins at the next bar."
+                >
+                  {chainEnabled ? "Chain ON" : "Chain"}
+                </button>
               </div>
 
               <div className="jam-page-group" role="group" aria-label="Bar page">

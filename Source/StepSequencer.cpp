@@ -30,6 +30,12 @@ void StepSequencer::initDefaults()
         LaneMode::Drum, LaneMode::Drum, LaneMode::Drum, LaneMode::Melodic
     };
 
+    chainEnabled.store (false, std::memory_order_release);
+    const int defaultChainBars[maxPatterns] = { 2, 2, 0, 0 };
+    for (int i = 0; i < maxPatterns; ++i)
+        chainBars[static_cast<size_t> (i)].store (defaultChainBars[i], std::memory_order_release);
+    chainBarCounter = 0;
+
     live.numLanes = 4;
     for (int i = 0; i < maxLanes; ++i)
     {
@@ -62,6 +68,7 @@ void StepSequencer::resetPhase()
 {
     phaseResetPending.store (true, std::memory_order_release);
     currentStep.store (0, std::memory_order_release);
+    chainBarCounter = 0;
 }
 
 void StepSequencer::selectPatternImmediate (int patternIndex)
@@ -69,6 +76,27 @@ void StepSequencer::selectPatternImmediate (int patternIndex)
     const int clamped = juce::jlimit (0, maxPatterns - 1, patternIndex);
     activePattern.store (clamped, std::memory_order_release);
     queuedPattern.store (-1, std::memory_order_release);
+    chainBarCounter = 0;
+}
+
+void StepSequencer::setPatternChainEnabled (bool enabled)
+{
+    chainEnabled.store (enabled, std::memory_order_release);
+}
+
+void StepSequencer::setPatternChainBars (int patternIndex, int bars)
+{
+    if (patternIndex < 0 || patternIndex >= maxPatterns)
+        return;
+    chainBars[static_cast<size_t> (patternIndex)].store (juce::jlimit (0, 16, bars),
+                                                         std::memory_order_release);
+}
+
+int StepSequencer::getPatternChainBars (int patternIndex) const
+{
+    if (patternIndex < 0 || patternIndex >= maxPatterns)
+        return 0;
+    return chainBars[static_cast<size_t> (patternIndex)].load (std::memory_order_acquire);
 }
 
 void StepSequencer::queuePattern (int patternIndex)
@@ -827,7 +855,10 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
     refreshAudioSnapshotIfNeeded();
 
     if (phaseResetPending.exchange (false, std::memory_order_acq_rel))
+    {
         lastStepIndex = -1;
+        chainBarCounter = 0;
+    }
 
     if (! running.load (std::memory_order_acquire)
         || numSamples <= 0 || sampleRate <= 0.0 || bpm <= 0.0)
@@ -888,7 +919,40 @@ void StepSequencer::advanceBlock (int64_t blockStartSample,
         {
             const int queued = queuedPattern.exchange (-1, std::memory_order_acq_rel);
             if (queued >= 0 && queued < maxPatterns)
+            {
                 activePattern.store (queued, std::memory_order_release);
+                chainBarCounter = 0;
+            }
+            else if (stepNum > 0 && chainEnabled.load (std::memory_order_acquire))
+            {
+                // Bar boundary (step 0 of a new bar, not the first step):
+                // count the bar just finished against the active pattern's
+                // chain length and advance to the next enabled pattern.
+                ++chainBarCounter;
+                const int currentPat = juce::jlimit (0, maxPatterns - 1,
+                                                     activePattern.load (std::memory_order_acquire));
+                const int targetBars = chainBars[static_cast<size_t> (currentPat)]
+                                           .load (std::memory_order_acquire);
+                if (targetBars <= 0 || chainBarCounter >= targetBars)
+                {
+                    int nextPattern = -1;
+                    for (int offset = 1; offset <= maxPatterns; ++offset)
+                    {
+                        const int idx = (currentPat + offset) % maxPatterns;
+                        if (chainBars[static_cast<size_t> (idx)].load (std::memory_order_acquire) > 0)
+                        {
+                            nextPattern = idx;
+                            break;
+                        }
+                    }
+                    if (nextPattern >= 0 && nextPattern != currentPat)
+                        activePattern.store (nextPattern, std::memory_order_release);
+                    // Switched, only enabled pattern (wrapped to itself), or
+                    // none enabled: restart the count for the pattern now
+                    // playing.
+                    chainBarCounter = 0;
+                }
+            }
         }
 
         const int patIdx = juce::jlimit (0, maxPatterns - 1,
@@ -1013,6 +1077,13 @@ juce::var StepSequencer::toVar() const
     auto* root = new juce::DynamicObject();
     root->setProperty ("version", 1);
     root->setProperty ("activePattern", activePattern.load (std::memory_order_acquire));
+    root->setProperty ("chainEnabled", chainEnabled.load (std::memory_order_acquire));
+    {
+        juce::Array<juce::var> chainBarsArr;
+        for (int i = 0; i < maxPatterns; ++i)
+            chainBarsArr.add (chainBars[static_cast<size_t> (i)].load (std::memory_order_acquire));
+        root->setProperty ("chainBars", juce::var (chainBarsArr));
+    }
 
     juce::Array<juce::var> lanesArr;
     const int laneCount = juce::jlimit (1, maxLanes, live.numLanes);
@@ -1079,6 +1150,21 @@ void StepSequencer::fromVar (const juce::var& v)
 
     if (root->hasProperty ("activePattern"))
         selectPatternImmediate (static_cast<int> (root->getProperty ("activePattern")));
+
+    // Pattern chaining (backward-compatible: absent fields keep the defaults
+    // set by initDefaults() above — disabled, { 2, 2, 0, 0 }).
+    if (root->hasProperty ("chainEnabled"))
+        chainEnabled.store (static_cast<bool> (root->getProperty ("chainEnabled")),
+                            std::memory_order_release);
+    if (auto* chainBarsArr = root->getProperty ("chainBars").getArray())
+    {
+        const int count = juce::jmin (maxPatterns, chainBarsArr->size());
+        for (int i = 0; i < count; ++i)
+            chainBars[static_cast<size_t> (i)].store (
+                juce::jlimit (0, 16, static_cast<int> ((*chainBarsArr)[i])),
+                std::memory_order_release);
+    }
+    chainBarCounter = 0;
 
     if (auto* lanesArr = root->getProperty ("lanes").getArray())
     {

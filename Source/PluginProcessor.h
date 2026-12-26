@@ -798,6 +798,15 @@ public:
     void setJamRunning (bool enabled);
     bool isJamRunning() const { return jamRunning.load (std::memory_order_acquire); }
     void jamQueuePattern (int patternIndex);
+    // Pattern chaining (A -> B -> C -> D auto-advance). The partial form is
+    // what the frontendJamSetPatternChain bridge event uses: hasEnabled
+    // gates the enabled change, patternIndex >= 0 applies bars to that
+    // pattern. The array form replaces the whole chain in one notification.
+    void jamSetPatternChainEnabled (bool enabled);
+    void jamSetPatternChainBars (int patternIndex, int bars);
+    void jamSetPatternChain (bool hasEnabled, bool enabled, int patternIndex, int bars);
+    void jamSetPatternChain (bool enabled,
+                             const std::array<int, StepSequencer::maxPatterns>& bars);
     void jamToggleStep (int laneIndex, int patternIndex, int stepIndex);
     void jamSetStep (int laneIndex, int patternIndex, int stepIndex,
                      bool active, int note, int velocity, bool accent, float gate);

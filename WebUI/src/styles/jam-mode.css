@@ -205,6 +205,44 @@
   color: var(--accent-ink);
 }
 
+/* Pattern-chain toggle + per-pattern bar-count pills (shown while the
+   chain is on): click cycles 0 → 1 → 2 → 4 → 8 → 0, right-click decrements. */
+.jam-chain-toggle.is-on {
+  border-color: var(--accent-strong);
+  background: var(--accent-strong);
+  color: var(--on-ink);
+}
+
+.jam-chain-bars-pill {
+  appearance: none;
+  font-family: var(--mono);
+  font-size: 0.6rem;
+  font-weight: 700;
+  line-height: 1;
+  min-width: 22px;
+  padding: 3px 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink-3);
+  cursor: pointer;
+}
+
+.jam-chain-bars-pill:hover {
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+
+.jam-chain-bars-pill.is-on {
+  border-color: var(--accent-strong);
+  background: var(--accent-dim);
+  color: var(--accent-ink);
+}
+
+.jam-chain-bars-pill.is-off {
+  border-style: dashed;
+  opacity: 0.75;
+}
+
 .jam-seq-lanes {
   display: flex;
   flex-direction: column;

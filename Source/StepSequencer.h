@@ -104,6 +104,15 @@ public:
     int  getQueuedPattern() const { return queuedPattern.load (std::memory_order_acquire); }
     int  getCurrentStep()   const { return currentStep.load (std::memory_order_acquire); }
 
+    // Pattern chaining (A -> B -> C -> D auto-advance): while enabled, each
+    // pattern plays for its chainBars count (0 = skip, 1..16 = bars) and then
+    // advances to the next enabled pattern, wrapping around. A manually
+    // queued pattern takes precedence at the next bar and restarts the count.
+    void setPatternChainEnabled (bool enabled);
+    bool isPatternChainEnabled() const { return chainEnabled.load (std::memory_order_acquire); }
+    void setPatternChainBars (int patternIndex, int bars); // clamped 0..16
+    int  getPatternChainBars (int patternIndex) const;
+
     // Message-thread mutators.
     void setLaneConfig (int laneIndex,
                         const juce::String& name,
@@ -251,6 +260,14 @@ private:
     std::atomic<int>  queuedPattern     { -1 };
     std::atomic<int>  currentStep       { 0 };
     std::atomic<int>  recordArmedLane   { -1 };
+
+    // Pattern-chain state. chainBarCounter is audio-thread only: reset in
+    // resetPhase() (and again on the audio thread when the pending phase
+    // reset is consumed) and whenever a pattern switch happens in
+    // advanceBlock().
+    std::atomic<bool> chainEnabled { false };
+    std::array<std::atomic<int>, maxPatterns> chainBars {{ 2, 2, 0, 0 }};
+    int chainBarCounter = 0;
 
     // Lock-free one-shot note audition mailbox:
     // packed = (1 << 24) | (lane << 16) | (note << 8) | velocity

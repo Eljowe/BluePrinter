@@ -285,6 +285,7 @@ public:
     static constexpr const char* frontendGetJamStateEvent          = "frontendGetJamState";
     static constexpr const char* frontendJamSetRunningEvent        = "frontendJamSetRunning";
     static constexpr const char* frontendJamQueuePatternEvent      = "frontendJamQueuePattern";
+    static constexpr const char* frontendJamSetPatternChainEvent   = "frontendJamSetPatternChain";
     static constexpr const char* frontendJamToggleStepEvent        = "frontendJamToggleStep";
     static constexpr const char* frontendJamSetStepEvent           = "frontendJamSetStep";
     static constexpr const char* frontendJamSetPatternLengthEvent  = "frontendJamSetPatternLength";
